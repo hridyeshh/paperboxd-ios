@@ -98,6 +98,16 @@ final class BookDetailViewModel: ObservableObject {
         return (progress.currentPage ?? 0) >= Self.minPagesToRate
     }
 
+    /// Share of each star (index 0 = 5 stars … 4 = 1 star), only when the review
+    /// rows hold every rating. The endpoint caps at 50 rows and sends no
+    /// distribution, so a partial count would draw the wrong bars.
+    // ponytail: a server distribution would show bars past 50 ratings.
+    var ratingShares: [Double]? {
+        let rated = reviews.compactMap(\.rating).filter { (1...5).contains($0) }
+        guard let total = readerStats?.ratingsCount, total > 0, rated.count == total else { return nil }
+        return (1...5).reversed().map { star in Double(rated.filter { $0 == star }.count) / Double(total) }
+    }
+
     /// The viewer's own review, if they've rated or reviewed this book.
     var myReview: BookReview? {
         guard let uname = user.username?.lowercased() else { return nil }
@@ -194,10 +204,24 @@ final class BookDetailViewModel: ObservableObject {
                 startedAt: progress?.startedAt,
                 finishedAt: nil
             )
-            toastMessage = "Progress saved"
+            // The server shelves the book as read once the last page is logged
+            // (UpdateReadingProgress), so the page mirrors that and opens Finished.
+            let finished = celebrateStreak && totalPages > 0 && currentPage >= totalPages && previousPage < totalPages
+            if finished {
+                bookState.isRead = true; bookState.isOnShelf = true; bookState.isTBR = false
+                progress = progress.map {
+                    ReadingProgress(onShelf: true, status: "read", currentPage: $0.currentPage, totalPages: $0.totalPages,
+                                    percent: $0.percent, estimatedFinishDate: nil, startedAt: $0.startedAt, finishedAt: nil)
+                }
+                CelebrationCenter.shared.show(.shelved(shelf: .read, title: book?.title ?? "",
+                                                       author: book?.authorLine ?? "", coverURL: book?.coverURL))
+            } else {
+                toastMessage = "Progress saved"
+            }
             if celebrateStreak && currentPage > previousPage {
                 await celebrateStreakIfExtended(username: uname)
             }
+            if finished { showFinishSheet = true }
         } catch let e as APIError {
             toastMessage = e.errorDescription
         } catch {

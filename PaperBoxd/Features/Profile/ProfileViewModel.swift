@@ -79,6 +79,8 @@ final class ProfileViewModel: ObservableObject {
 
     // Follow
     @Published var isFollowLoading = false
+    /// Set after Block user in this session (AppProfile 10); Unblock clears it.
+    @Published var isBlocked = false
     @Published var toastMessage: String?
 
     let profileUsername: String
@@ -190,23 +192,6 @@ final class ProfileViewModel: ObservableObject {
             rebuildShelf()
         } catch {
             // Keep the current shelf on failure.
-        }
-    }
-
-    /// Uploads a new banner image, then refreshes the profile so the new URL renders.
-    func uploadBanner(_ data: Data) async {
-        do {
-            let _: UserProfile = try await APIClient.shared.upload(
-                path: Endpoints.bannerUpload,
-                fileData: data, fileName: "banner.jpg", mimeType: "image/jpeg",
-                requiresAuth: true
-            )
-            await fetchAll()
-            toastMessage = "Banner updated"
-        } catch let e as APIError {
-            toastMessage = e.errorDescription
-        } catch {
-            toastMessage = error.localizedDescription
         }
     }
 
@@ -381,33 +366,6 @@ final class ProfileViewModel: ObservableObject {
         } catch {}
     }
 
-    struct CreateListBody: Encodable {
-        let title: String
-        let description: String?
-        let isPrivate: Bool
-        enum CodingKeys: String, CodingKey {
-            case title, description
-            case isPrivate = "is_private"
-        }
-    }
-
-    /// Creates a list for the current profile. Returns true on success; prepends
-    /// the new list to `ownLists` so the tab updates without a full refetch.
-    func createList(title: String, description: String?, isPrivate: Bool) async -> Bool {
-        do {
-            let created: ReadingList = try await APIClient.shared.request(
-                path: Endpoints.userLists(username: profileUsername),
-                method: .post,
-                body: CreateListBody(title: title, description: description, isPrivate: isPrivate),
-                requiresAuth: true
-            )
-            ownLists.insert(created, at: 0)
-            return true
-        } catch {
-            return false
-        }
-    }
-
     // MARK: - TBR
 
     func fetchTBR() async {
@@ -466,7 +424,9 @@ final class ProfileViewModel: ObservableObject {
                     followersCount: resp.followersCount,
                     followingCount: p.followingCount,
                     favoriteGenres: p.favoriteGenres, createdAt: p.createdAt,
-                    isFollowing: resp.isFollowing
+                    isFollowing: resp.isFollowing,
+                    canView: p.canView,
+                    hasRequested: resp.hasRequested
                 )
                 return p
             }
@@ -482,21 +442,30 @@ final class ProfileViewModel: ObservableObject {
     func reportUser(reason: String) async {
         do {
             try await ModerationService.report(contentType: "user", contentID: profileUsername, reason: reason)
-            toastMessage = "Report received — we review within 24 hours"
+            toastMessage = "Reported. We review reports within 24 hours."
         } catch {
             toastMessage = "Couldn't send report"
         }
     }
 
-    /// Blocks the profile user. Returns true on success so the view can dismiss.
-    func blockUser() async -> Bool {
-        guard !isOwnProfile else { return false }
+    /// Blocks the profile user; the profile then empties to a name and Unblock.
+    func blockUser() async {
+        guard !isOwnProfile else { return }
         do {
             try await ModerationService.block(username: profileUsername)
-            return true
+            isBlocked = true
         } catch {
             toastMessage = "Couldn't block"
-            return false
+        }
+    }
+
+    func unblockUser() async {
+        do {
+            try await ModerationService.unblock(username: profileUsername)
+            isBlocked = false
+            await fetchAll()
+        } catch {
+            toastMessage = "Couldn't unblock"
         }
     }
 }

@@ -33,48 +33,51 @@ struct ListDetailResponse: Decodable {
 
 // MARK: - Detail view
 
+/// AppLists 02 and 04: the web list's warm band with its first four covers
+/// fanned out, then the books ranked in mono. An empty list keeps the band,
+/// shows three slots and one way forward.
 struct ListDetailView: View {
     let nav: ListNav
     let viewer: User
 
     @State private var detail: ListDetailResponse?
-    @State private var isLoading = true
-    @State private var errorMessage: String?
+    @State private var failed = false
     @State private var showSend = false
+    @State private var showAddBooks = false
+    @State private var scrolled = false
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+    private static let band = Color(rgb: 0x3F3A2F)
+    private static let soft = Color(rgb: 0xDAD5CA)
+    private static let onBand = Color(rgb: 0xF6F4EE)
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 3)
 
     var body: some View {
         ScrollView {
-            if isLoading && detail == nil {
-                PBSpinner().padding(.top, 80)
-            } else if let detail {
-                VStack(alignment: .leading, spacing: 16) {
-                    header(detail)
-                    if detail.books.isEmpty {
-                        EmptyTabState(icon: "books.vertical", message: "No books in this list yet")
-                            .padding(.top, 40)
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(detail.books) { book in
-                                NavigationLink(value: book.id) {
-                                    GridCoverCell(url: book.coverURL)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                if let detail {
+                    hero(detail)
+                    if detail.books.isEmpty { empty(detail) } else { ranked(detail) }
+                } else if failed {
+                    CalmState(.error(message: "Couldn't load this list") { Task { await load() } })
+                        .padding(CW.gutter)
+                } else {
+                    skeleton
                 }
-                .padding(.top, 8)
-            } else if let errorMessage {
-                EmptyTabState(icon: "exclamationmark.triangle", message: errorMessage)
-                    .padding(.top, 60)
             }
+            .padding(.bottom, 48)
         }
-        .background(Color("Background").ignoresSafeArea())
-        .navigationTitle(detail?.title ?? "List")
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top > 220
+        } action: { _, past in
+            withAnimation(.cwOut(CW.d2)) { scrolled = past }
+        }
+        .background(Color.paper.ignoresSafeArea())
+        .navigationTitle(scrolled ? (detail?.title ?? "") : "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(scrolled || failed ? Color.paper : Self.band, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(scrolled || failed ? .light : .dark, for: .navigationBar)
         .toolbar {
             if detail != nil {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -86,222 +89,147 @@ struct ListDetailView: View {
         .sheet(isPresented: $showSend) {
             SendSheetView(attachment: AttachmentRef(kind: AttachKind.list, refID: nav.listId))
         }
-        .task { await load() }
+        .sheet(isPresented: $showAddBooks, onDismiss: { Task { await load() } }) {
+            AddBooksSheet(username: nav.username, listId: nav.listId,
+                          existing: Set(detail?.books.map(\.id) ?? []))
+        }
+        .task { if detail == nil { await load() } }
     }
 
-    // Eyebrow over serif title over serif-italic body — the same voice the
-    // profile header and section headers use. The eyebrow carries the private
-    // state, so the lock glyph that used to sit by the count is gone.
-    private func header(_ d: ListDetailResponse) -> some View {
+    // MARK: - Band
+
+    private func hero(_ d: ListDetailResponse) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Eyebrow(text: d.isPrivate ? "Private list" : "List")
-
-            Text(d.title)
-                .font(PB.serif(26))
-                .foregroundStyle(Color("TextPrimary"))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
-
-            if let desc = d.description, !desc.isEmpty {
-                Text(desc)
-                    .font(PB.serifItalic(15))
-                    .foregroundStyle(Color("TextPrimary").opacity(0.78))
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 10)
+            if !d.books.isEmpty {
+                BookFan(books: d.books, width: 92, angles: [-12, -4, 4, 11], step: 62)
+                    .padding(.bottom, 16)
             }
-
-            Text("\(d.bookCount) \(d.bookCount == 1 ? "book" : "books")")
-                .font(PB.mono(10))
-                .tracking(1.6)
-                .foregroundStyle(Color("TextSecondary"))
-                .padding(.top, 14)
-
-            Rectangle()
-                .fill(Color("Border"))
-                .frame(height: 1)
-                .padding(.top, 16)
+            Text(d.isPrivate ? "Private list" : "List").cw(.label).foregroundStyle(Self.soft)
+            Text(d.title)
+                .cw(.title1)
+                .foregroundStyle(Self.onBand)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+                .accessibilityAddTraits(.isHeader)
+            if let desc = d.description, !desc.isEmpty {
+                Text(desc).cw(.footnote).foregroundStyle(Self.soft).padding(.top, 6)
+            }
+            Text(meta(d)).cw(.footnote).foregroundStyle(Self.soft).padding(.top, 10)
+            if d.canEdit && !d.books.isEmpty {
+                Button { showAddBooks = true } label: { Label("Add books", systemImage: "plus") }
+                    .buttonStyle(BandLineButton())
+                    .padding(.top, 14)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 8)
+        .padding(.bottom, 22)
+        .background(Self.band)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func meta(_ d: ListDetailResponse) -> String {
+        let owner = d.username.lowercased() == viewer.username?.lowercased() ? "You" : "@\(d.username)"
+        var parts = [owner, "\(d.bookCount) \(d.bookCount == 1 ? "book" : "books")"]
+        if d.saveCount > 0 { parts.append("\(d.saveCount) \(d.saveCount == 1 ? "save" : "saves")") }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Ranked (02)
+
+    private func ranked(_ d: ListDetailResponse) -> some View {
+        LazyVGrid(columns: columns, spacing: 18) {
+            ForEach(Array(d.books.enumerated()), id: \.element.id) { i, book in
+                NavigationLink(value: book.id) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(format: "%02d", i + 1))
+                            .font(.geistMono(12, .medium, relativeTo: .caption))
+                            .foregroundStyle(Color.muted)
+                        GridCoverCell(url: book.coverURL, title: book.title, author: book.authorLine)
+                            .bookZoomSource(book.id)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(i + 1). \(book.title)")
+            }
+        }
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 16)
+    }
+
+    // MARK: - Empty (04)
+
+    private func empty(_ d: ListDetailResponse) -> some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: CW.coverRadius, style: .continuous)
+                        .strokeBorder(Color.line2, lineWidth: 1.5)
+                        .frame(width: 56, height: 84)
+                        .overlay { if i == 0 { Image(systemName: "plus").foregroundStyle(Color.muted) } }
+                }
+            }
+            .accessibilityHidden(true)
+            Text("No books in this list yet").cw(.title3).foregroundStyle(Color.ink)
+            if d.canEdit {
+                Button { showAddBooks = true } label: { Label("Add books", systemImage: "plus") }
+                    .buttonStyle(CWButtonStyle(kind: .ink, size: .sm))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 28)
+    }
+
+    // MARK: - Loading
+
+    private var skeleton: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12)).frame(width: 60, height: 11)
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12)).frame(width: 220, height: 28)
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12)).frame(width: 260, height: 13)
+            }
+            .pbShimmer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 8)
+            .padding(.bottom, 22)
+            .background(Self.band)
+            LazyVGrid(columns: columns, spacing: 18) {
+                ForEach(0..<6, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: CW.coverRadius).fill(Color.surface2)
+                        .aspectRatio(2 / 3, contentMode: .fit).pbShimmer()
+                }
+            }
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 34)
+        }
+        .accessibilityLabel("Loading")
     }
 
     private func load() async {
+        failed = false
         do {
-            let resp: ListDetailResponse = try await APIClient.shared.request(
-                path: Endpoints.listDetail(username: nav.username, listId: nav.listId),
-                requiresAuth: true
-            )
-            detail = resp
+            let resp = try await ListService.detail(nav.username, nav.listId)
+            withAnimation(.cwOut(CW.d2)) { detail = resp }
         } catch {
-            errorMessage = "Couldn't load this list"
+            if detail == nil { failed = true }
         }
-        isLoading = false
     }
 }
 
-// MARK: - Create list sheet
-
-struct CreateListSheet: View {
-    /// Returns true on success so the sheet can dismiss; caller refreshes the tab.
-    let onCreate: (_ title: String, _ description: String?, _ isPrivate: Bool) async -> Bool
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var title = ""
-    @State private var description = ""
-    @State private var isPrivate = false
-    @State private var isSaving = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Eyebrow(text: "New list")
-                    Text("What are you collecting?")
-                        .font(PB.serif(24))
-                        .foregroundStyle(Color("TextPrimary"))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                section("The list") {
-                    stackedRow("Name", counter: "\(title.count)/50", over: title.count > 50) {
-                        TextField("Books that ruined me", text: $title)
-                            .textFieldStyle(.plain)
-                            .font(PB.serif(16))
-                            .foregroundStyle(Color("TextPrimary"))
-                    }
-                    rowDivider
-                    stackedRow("Description", counter: "\(description.count)/200", over: description.count > 200) {
-                        TextField("Optional", text: $description, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .lineLimit(2...4)
-                            .font(PB.serifItalic(15))
-                            .foregroundStyle(Color("TextPrimary"))
-                    }
-                }
-
-                section("Who can see it") {
-                    // The whole row is the target, not just the switch.
-                    Button { isPrivate.toggle() } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Private")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color("TextPrimary"))
-                                Text(isPrivate
-                                     ? "Only you, and anyone you grant access."
-                                     : "Anyone can see this list on your profile.")
-                                    .font(PB.mono(10))
-                                    .foregroundStyle(Color("TextSecondary"))
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            Spacer(minLength: 8)
-                            Toggle("", isOn: $isPrivate)
-                                .labelsHidden()
-                                .tint(Color("TextPrimary"))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(PB.mono(11))
-                        .foregroundStyle(PB.likeRed)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 10) {
-                    PillButton(title: "Cancel", style: .brutalGhost) { dismiss() }
-                    PillButton(
-                        title: isSaving ? "Creating…" : "Create list",
-                        style: .brutalPrimary,
-                        loading: isSaving
-                    ) {
-                        Task { await save() }
-                    }
-                    .opacity(canSave ? 1 : 0.45)
-                    .disabled(!canSave || isSaving)
-                }
-            }
-            .padding(.horizontal, 20)
-            // 20 clears the drag indicator, which floats over the content.
-            .padding(.top, 20)
-            .padding(.bottom, 32)
-        }
-        .background(Color("Background"))
-        // A sheet gets its own presentation context and does NOT inherit the
-        // profile tab's forced light mode, so the asset colours resolve dark
-        // and snap light on drag. Same pair every light-only screen uses.
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
-        .presentationDetents([.height(560), .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    // MARK: - Form chrome
-    //
-    // Same anatomy as EditProfileView's sections — mono eyebrow over a Surface
-    // card, stacked rows with a mono field label — so the two forms read as one
-    // app rather than one bespoke sheet and one stock iOS Form.
-
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased())
-                .font(PB.mono(10.5)).tracking(2)
-                .foregroundStyle(Color("TextSecondary").opacity(0.7))
-                .padding(.leading, 6)
-            VStack(spacing: 0) { content() }
-                .background(Color("Surface"), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color("Border").opacity(0.55), lineWidth: 1))
-        }
-    }
-
-    private var rowDivider: some View {
-        Rectangle().fill(Color("Border").opacity(0.45)).frame(height: 1).padding(.leading, 16)
-    }
-
-    @ViewBuilder
-    private func stackedRow<Control: View>(
-        _ label: String,
-        counter: String,
-        over: Bool,
-        @ViewBuilder control: () -> Control
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text(label.uppercased())
-                    .font(PB.mono(9.5)).tracking(1.5)
-                    .foregroundStyle(Color("TextSecondary"))
-                Spacer()
-                Text(counter)
-                    .font(PB.mono(9.5))
-                    .foregroundStyle(over ? PB.likeRed : Color("TextSecondary").opacity(0.7))
-            }
-            control()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.vertical, 13)
-    }
-
-    private var canSave: Bool {
-        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && t.count <= 50 && description.count <= 200
-    }
-
-    private func save() async {
-        isSaving = true
-        errorMessage = nil
-        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let d = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ok = await onCreate(t, d.isEmpty ? nil : d, isPrivate)
-        isSaving = false
-        if ok { dismiss() } else { errorMessage = "Couldn't create the list. Try again." }
+/// `.ls-hero .a-btn.ln`: a 36 pt capsule outlined in band text at 40%.
+private struct BandLineButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.geist(14, .semibold, relativeTo: .subheadline))
+            .foregroundStyle(Color(rgb: 0xF6F4EE))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .overlay(Capsule().strokeBorder(Color(rgb: 0xF6F4EE).opacity(0.4), lineWidth: 1))
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .frame(minHeight: 44)
     }
 }

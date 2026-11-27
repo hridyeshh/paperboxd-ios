@@ -1,48 +1,35 @@
 import SwiftUI
 
+/// AppWrite 01–04: a quiet page with the keyboard already up. Cancel and an
+/// ink Post on top, the attached book, the text in Geist 19/28, and a tool
+/// row riding the keyboard: stars, the reading date, the character count.
 struct WriteView: View {
     @StateObject private var vm: WriteViewModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var showDiscard = false
-    @State private var showBookSearch = false
+    @State private var showAttach = false
     @State private var showDatePicker = false
-    @State private var showRating = false
-    @FocusState private var searchFocused: Bool
+    @FocusState private var textFocused: Bool
 
     init(username: String, preselectedBook: Book? = nil) {
         _vm = StateObject(wrappedValue: WriteViewModel(preselectedBook: preselectedBook, username: username))
     }
 
     var body: some View {
-        ZStack {
-            Color("Background").ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                navBar
-                Rectangle().fill(Color("Border")).frame(height: 1)
-                bookRow
-                if showBookSearch { bookSearchPanel }
-                if showRating {
-                    HStack {
-                        RatingPickerView(rating: $vm.rating)
-                        Spacer()
-                        Button("Done") { withAnimation(.easeInOut(duration: 0.18)) { showRating = false } }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color("Accent"))
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(Color("Surface"))
-                    .overlay(alignment: .top) { Rectangle().fill(Color("Border")).frame(height: 1) }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                editorArea
-            }
-            .safeAreaInset(edge: .bottom) { bottomToolbar }
+        VStack(alignment: .leading, spacing: 0) {
+            topBar
+            bookRow
+            editor
         }
+        .background(Color.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) { tools }
+        .onAppear { textFocused = true }
         .onChange(of: vm.didSubmit) { _, submitted in
             if submitted { dismiss() }
+        }
+        .sheet(isPresented: $showAttach, onDismiss: { textFocused = true }) {
+            AttachBookSheet(vm: vm)
         }
         .alert("Discard entry?", isPresented: $showDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
@@ -50,315 +37,165 @@ struct WriteView: View {
         } message: {
             Text("Your entry will not be saved.")
         }
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
     }
 
-    // MARK: - Nav bar
+    // MARK: - Bar
 
-    private var navBar: some View {
+    private var topBar: some View {
         HStack {
-            Button("Cancel") { handleCancel() }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color("TextSecondary"))
-
+            Button("Cancel", action: handleCancel)
+                .buttonStyle(CWButtonStyle(kind: .soft, size: .sm))
             Spacer()
-
-            Text("PaperBoxd")
-                .font(PB.wordmark(20))
-                .foregroundStyle(Color("TextPrimary"))
-
-            Spacer()
-
-            Button {
-                Task { await vm.submit() }
-            } label: {
-                if vm.isLoading {
-                    ProgressView().tint(Color("Background")).scaleEffect(0.8)
-                        .frame(width: 52, height: 30)
-                } else {
-                    Text("Post")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(vm.canSubmit ? Color("Background") : Color("TextSecondary"))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            vm.canSubmit ? Color("TextPrimary") : Color("TextSecondary").opacity(0.2),
-                            in: Capsule()
-                        )
-                        // active Post gets the mockup's hard accent offset shadow
-                        .background(
-                            Capsule()
-                                .fill(Color("Accent"))
-                                .offset(x: 3, y: 3)
-                                .opacity(vm.canSubmit ? 1 : 0)
-                        )
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(!vm.canSubmit)
+            Button("Post") { Task { await vm.submit() } }
+                .buttonStyle(CWButtonStyle(kind: .ink, size: .sm, loading: vm.isLoading))
+                .disabled(!vm.canSubmit)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
 
-    // MARK: - Book attachment
-
-    private var bookRow: some View {
-        Group {
-            if let book = vm.selectedBook {
-                // The one brutalist signature of the compose sheet: hard-edged
-                // book card with a small offset shadow. Everything else stays quiet.
-                HStack(alignment: .top, spacing: 13) {
-                    BookCoverView(url: book.coverURL, width: 50, cornerRadius: 2)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(book.title)
-                            .font(PB.serif(17, .bold))
-                            .foregroundStyle(Color("TextPrimary"))
-                            .lineLimit(2)
-                        if !book.authorLine.isEmpty {
-                            Text(book.authorLine)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color("TextSecondary"))
-                                .lineLimit(1)
-                        }
-                        HStack(spacing: 3) {
-                            ForEach(1..<6) { i in
-                                Button { vm.rating = i } label: {
-                                    Image(systemName: (vm.rating ?? 0) >= i ? "star.fill" : "star")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(Color("TextPrimary"))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.top, 8)
-                    }
-
-                    Spacer(minLength: 0)
-                }
-                .padding(14)
-                .background(Color("Surface"))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3)
-                        .strokeBorder(Color("TextPrimary"), lineWidth: 1.5)
-                )
-                .background(
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Color("TextPrimary"))
-                        .offset(x: 4, y: 4)
-                )
-                .overlay(alignment: .topTrailing) {
-                    Button {
-                        vm.selectedBook = nil
-                        vm.bookSearchQuery = ""
-                        vm.bookSearchResults = []
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color("Background"))
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(Color("TextPrimary")))
-                            .overlay(Circle().strokeBorder(Color("Background"), lineWidth: 1.5))
-                    }
-                    .buttonStyle(.plain)
-                    .offset(x: 8, y: -8)
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 16)
-                .padding(.trailing, 4)
-                .padding(.bottom, 8)
-            } else {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { showBookSearch.toggle() }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: showBookSearch ? "xmark" : "plus")
-                            .font(.system(size: 14, weight: .bold))
-                        Text(showBookSearch ? "Close search" : "Attach a book")
-                            .font(.system(size: 14, weight: .semibold))
-                        Spacer()
-                        Image(systemName: "book.closed")
-                            .font(.system(size: 14))
-                    }
-                    .foregroundStyle(Color("TextPrimary"))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    // Brutalist attach button: card surface, ink border, small offset shadow.
-                    .background(Color("Surface"))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3)
-                            .strokeBorder(Color("TextPrimary"), lineWidth: 1.5)
-                    )
-                    .background(
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color("TextPrimary"))
-                            .offset(x: 3, y: 3)
-                    )
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
-                    .padding(.trailing, 3)
-                    .padding(.bottom, 10)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    // MARK: - Book search panel
+    // MARK: - Book
 
     @ViewBuilder
-    private var bookSearchPanel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color("TextSecondary"))
-                TextField("Search books...", text: $vm.bookSearchQuery)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color("TextPrimary"))
-                    .autocorrectionDisabled()
-                    .focused($searchFocused)
-                    .submitLabel(.search)
-                    .onChange(of: vm.bookSearchQuery) { vm.onSearchChange() }
-                if vm.isSearchingBooks {
-                    ProgressView().scaleEffect(0.7).tint(Color("TextSecondary"))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color("Background"))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color("Border"), lineWidth: 1))
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
-
-            if !vm.bookSearchResults.isEmpty {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(vm.bookSearchResults) { book in
-                            Button {
-                                vm.selectedBook = book
-                                vm.bookSearchQuery = ""
-                                vm.bookSearchResults = []
-                                withAnimation(.easeInOut(duration: 0.18)) { showBookSearch = false }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    BookCoverView(url: book.coverURL, width: 28, cornerRadius: 3)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(book.title)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(Color("TextPrimary"))
-                                            .lineLimit(1)
-                                        if !book.authorLine.isEmpty {
-                                            Text(book.authorLine)
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(Color("TextSecondary"))
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Rectangle().fill(Color("Border")).frame(height: 1).padding(.leading, 56)
-                        }
+    private var bookRow: some View {
+        if let book = vm.selectedBook {
+            HStack(spacing: 12) {
+                BookCoverView(url: book.coverURL, width: 40, cornerRadius: CW.coverRadius, title: book.title, author: book.authorLine)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(book.title).cw(.headline).foregroundStyle(Color.ink).lineLimit(2)
+                    let meta = [book.authorLine, vm.selectedPage.map { "p. \($0)" }].compactMap { $0 }.filter { !$0.isEmpty }
+                    if !meta.isEmpty {
+                        Text(meta.joined(separator: " · ")).cw(.footnote).foregroundStyle(Color.muted).lineLimit(1)
                     }
                 }
-                .frame(maxHeight: 200)
-            }
-        }
-        .background(Color("Background"))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color("Border")).frame(height: 1) }
-        .transition(.opacity)
-        .onAppear { searchFocused = true }
-    }
-
-    // MARK: - Editor
-
-    private var editorArea: some View {
-        ScrollView {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $vm.content)
-                    .font(.system(size: 16, design: .serif))
-                    .foregroundStyle(Color("TextPrimary"))
-                    .scrollContentBackground(.hidden)
-                    .background(Color.clear)
-                    .frame(minHeight: 220)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 14)
-
-                if vm.content.isEmpty {
-                    Text("What are you reading?")
-                        .font(PB.serifItalic(16))
-                        .foregroundStyle(Color("TextSecondary").opacity(0.6))
-                        .padding(.horizontal, 18)
-                        .padding(.top, 22)
-                        .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                Button {
+                    vm.selectedBook = nil
+                    vm.selectedPage = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.muted)
+                        .frame(width: 44, height: 44)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove book")
             }
-        }
-    }
-
-    // MARK: - Bottom toolbar
-
-    private var bottomToolbar: some View {
-        HStack(spacing: 18) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    showDatePicker.toggle()
-                    showRating = false
+            .padding(.leading, 12)
+            .padding(.vertical, 6)
+            .background(Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 6)
+        } else {
+            Button { showAttach = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus").font(.system(size: 15, weight: .semibold))
+                    Text("Attach a book").cw(.callout)
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Image(systemName: "calendar")
-                    .font(.system(size: 18))
-                    .foregroundStyle(showDatePicker ? Color("Accent") : Color("TextSecondary"))
+                .foregroundStyle(Color.muted)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 52)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.line2, lineWidth: 1.5))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 6)
+        }
+    }
+
+    // MARK: - Text
+
+    private var editor: some View {
+        ZStack(alignment: .topLeading) {
+            TextEditor(text: $vm.content)
+                .font(.geist(19, relativeTo: .title3))
+                .tracking(-0.19)
+                .lineSpacing(9)
+                .foregroundStyle(Color.ink)
+                .tint(Color.ink)
+                .scrollContentBackground(.hidden)
+                .focused($textFocused)
+                // TextEditor insets its text by 5 pt; pull back to the gutter.
+                .padding(.horizontal, CW.gutter - 5)
+            if vm.content.isEmpty {
+                Text("What are you reading?")
+                    .font(.geist(19, relativeTo: .title3))
+                    .foregroundStyle(Color.muted)
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.top, 12)
+        .overlay(alignment: .bottomLeading) {
+            if let err = vm.errorMessage {
+                Text(err).cw(.footnote).foregroundStyle(Color.danger)
+                    .padding(.horizontal, CW.gutter).padding(.bottom, 8)
+            }
+        }
+    }
+
+    // MARK: - Tools (rides the keyboard)
+
+    private var ratingBinding: Binding<Int> {
+        // Tapping the current star again clears the rating.
+        Binding(get: { vm.rating ?? 0 }, set: { vm.rating = $0 == vm.rating ? nil : $0 })
+    }
+
+    private var tools: some View {
+        HStack(spacing: 8) {
+            // 22 pt (30 pt frames) so stars, the date chip and the count fit 393 pt without wrapping "Today".
+            StarPicker(rating: ratingBinding, size: 22)
+            Spacer(minLength: 4)
+            Button { showDatePicker = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar").font(.system(size: 13, weight: .medium))
+                    Text(dateLabel)
+                }
+                .fixedSize()
+                .font(.geist(14, .medium, relativeTo: .subheadline))
+                .foregroundStyle(Color.ink)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(Color.surface2, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reading date, \(dateLabel)")
             .popover(isPresented: $showDatePicker) {
-                DatePicker("Reading date", selection: $vm.readingDate, displayedComponents: .date)
+                DatePicker("Reading date", selection: $vm.readingDate, in: ...Date(), displayedComponents: .date)
                     .datePickerStyle(.graphical)
+                    .tint(Color.ink)
+                    // A popover sizes to the calendar's ideal width, which collapses to a strip.
+                    .frame(width: 320)
                     .padding()
                     .presentationCompactAdaptation(.popover)
             }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    showRating.toggle()
-                    showDatePicker = false
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: vm.rating != nil ? "star.fill" : "star")
-                        .font(.system(size: 18))
-                        .foregroundStyle(vm.rating != nil ? Color("Accent") : Color("TextSecondary"))
-                    if let r = vm.rating {
-                        Text("\(r)")
-                            .font(PB.mono(12, .semibold))
-                            .foregroundStyle(Color("Accent"))
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
             Text("\(vm.charCount) chars")
-                .font(PB.mono(11))
-                .foregroundStyle(vm.charCount >= 10 ? Color("Accent") : Color("TextSecondary").opacity(0.5))
-                .animation(.none, value: vm.charCount)
+                .font(.geistMono(13, relativeTo: .footnote))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(Color.muted)
+                .contentTransition(.numericText())
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(Color("Background").opacity(0.97))
-        .overlay(alignment: .top) { Rectangle().fill(Color("Border")).frame(height: 1) }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .background(Color.paper)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
-    // MARK: - Helpers
+    private var dateLabel: String {
+        Calendar.current.isDateInToday(vm.readingDate)
+            ? "Today"
+            : vm.readingDate.formatted(.dateTime.day().month(.abbreviated))
+    }
 
     private func handleCancel() {
         if vm.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -366,5 +203,97 @@ struct WriteView: View {
         } else {
             showDiscard = true
         }
+    }
+}
+
+// MARK: - 03 Attach a book
+
+/// What you're reading first, then search (debounced). Picking one fills the
+/// book row and returns to the text.
+private struct AttachBookSheet: View {
+    @ObservedObject var vm: WriteViewModel
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            BookSheetHeader(title: "Attach a book") { dismiss() }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Color.muted)
+                TextField("", text: $vm.bookSearchQuery, prompt: fieldPrompt("Search books..."))
+                    .font(.geist(16, relativeTo: .body))
+                    .foregroundStyle(Color.ink)
+                    .tint(Color.ink)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .onChange(of: vm.bookSearchQuery) { vm.onSearchChange() }
+                if vm.isSearchingBooks { PBSpinner() }
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .background(Color.surface2, in: Capsule())
+            .padding(.horizontal, CW.gutter)
+            .padding(.bottom, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if vm.bookSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                        if !vm.readingNow.isEmpty {
+                            label("Reading now")
+                            ForEach(vm.readingNow) { item in
+                                row(item.book, meta: item.currentPage.map { "\(item.book.authorLine) · p. \($0)" }) {
+                                    pick(item.book, page: item.currentPage)
+                                }
+                            }
+                        }
+                    } else if vm.bookSearchResults.isEmpty && !vm.isSearchingBooks {
+                        Text("No books found").cw(.callout).foregroundStyle(Color.muted)
+                            .frame(maxWidth: .infinity).padding(.top, 32)
+                    } else {
+                        ForEach(vm.bookSearchResults) { book in
+                            row(book, meta: nil) { pick(book, page: nil) }
+                        }
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
+        .task { await vm.loadReadingNow() }
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).cw(.label).foregroundStyle(Color.muted)
+            .padding(.horizontal, CW.gutter).padding(.top, 10).padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ book: Book, meta: String?, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            HStack(spacing: 12) {
+                BookCoverView(url: book.coverURL, width: 40, cornerRadius: CW.coverRadius, title: book.title, author: book.authorLine)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(book.title).font(.geist(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink).lineLimit(1)
+                    let sub = meta ?? book.authorLine
+                    if !sub.isEmpty { Text(sub).cw(.footnote).foregroundStyle(Color.muted).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, CW.gutter)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pick(_ book: Book, page: Int?) {
+        vm.selectedBook = book
+        vm.selectedPage = page
+        vm.bookSearchQuery = ""
+        vm.bookSearchResults = []
+        dismiss()
     }
 }

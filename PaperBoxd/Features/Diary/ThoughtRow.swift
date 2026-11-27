@@ -130,24 +130,24 @@ struct ThoughtHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(entry.displayName)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(Color("TextPrimary"))
+                .font(.geist(14.5, .semibold, relativeTo: .subheadline))
+                .foregroundStyle(Color.ink)
                 .lineLimit(1)
                 .layoutPriority(1)
             Text("@\(entry.username)")
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color("TextSecondary"))
+                .font(.geist(13.5, relativeTo: .footnote))
+                .foregroundStyle(Color.muted)
                 .lineLimit(1)
             Text("· \(ThoughtFormat.relative(entry.createdAt))")
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color("TextSecondary"))
+                .font(.geist(13.5, relativeTo: .footnote))
+                .foregroundStyle(Color.muted)
                 .fixedSize()
             Spacer(minLength: 4)
             if entry.isPrivate {
                 Label("Private", systemImage: "lock.fill")
                     .labelStyle(.iconOnly)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color("TextSecondary"))
+                    .foregroundStyle(Color.muted)
                     .accessibilityLabel("Private")
             }
         }
@@ -163,13 +163,13 @@ struct ThoughtBookChip: View {
                 BookCoverView(url: book.coverURL, width: 30, cornerRadius: 3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title)
-                        .font(PB.serif(13.5))
-                        .foregroundStyle(Color("TextPrimary"))
+                        .font(.geist(13, .semibold, relativeTo: .footnote))
+                        .foregroundStyle(Color.ink)
                         .lineLimit(1)
                     if !book.authorLine.isEmpty {
                         Text(book.authorLine)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color("TextSecondary"))
+                            .font(.geist(12, relativeTo: .caption))
+                            .foregroundStyle(Color.muted)
                             .lineLimit(1)
                     }
                 }
@@ -179,7 +179,7 @@ struct ThoughtBookChip: View {
                         ForEach(1...5, id: \.self) { i in
                             Image(systemName: i <= r ? "star.fill" : "star")
                                 .font(.system(size: 9))
-                                .foregroundStyle(i <= r ? Color("Accent") : Color("TextSecondary").opacity(0.4))
+                                .foregroundStyle(i <= r ? Color.ink : Color.muted.opacity(0.4))
                         }
                     }
                     .accessibilityElement(children: .ignore)
@@ -187,8 +187,8 @@ struct ThoughtBookChip: View {
                 }
             }
             .padding(8)
-            .background(Color("Surface"), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color("Border"), lineWidth: 1))
+            .background(Color.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
         }
     }
 }
@@ -212,7 +212,7 @@ struct ThoughtActionBar: View {
             action(
                 icon: "arrow.2.squarepath",
                 count: toggles.repostsCount,
-                tint: toggles.isReposted ? Color(red: 0.13, green: 0.55, blue: 0.36) : nil,
+                tint: toggles.isReposted ? Color.ink : nil,
                 label: toggles.isReposted ? "Undo repost" : "Repost",
                 disabled: isOwn || entry.isPrivate
             ) { Task { await toggles.toggleRepost() } }
@@ -220,7 +220,7 @@ struct ThoughtActionBar: View {
             action(
                 icon: toggles.isLiked ? "heart.fill" : "heart",
                 count: toggles.likesCount,
-                tint: toggles.isLiked ? PB.likeRed : nil,
+                tint: toggles.isLiked ? Color.ink : nil,
                 label: toggles.isLiked ? "Unlike" : "Like"
             ) { Task { await toggles.toggleLike() } }
             Spacer()
@@ -244,12 +244,12 @@ struct ThoughtActionBar: View {
                     .contentTransition(.symbolEffect(.replace))
                 if let count {
                     Text(count > 0 ? "\(count)" : " ")
-                        .font(PB.mono(12))
+                        .font(.geistMono(12, relativeTo: .caption))
                         .contentTransition(.numericText())
                         .frame(minWidth: 14, alignment: .leading)
                 }
             }
-            .foregroundStyle(tint ?? Color("TextSecondary"))
+            .foregroundStyle(tint ?? Color.muted)
             .frame(minWidth: 44, minHeight: 36, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -292,8 +292,8 @@ struct ThoughtRow: View {
                     by.username.lowercased() == viewerUsername?.lowercased() ? "You reposted" : "\(by.name.isEmpty ? by.username : by.name) reposted",
                     systemImage: "arrow.2.squarepath"
                 )
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color("TextSecondary"))
+                .font(.geist(12, .medium, relativeTo: .caption))
+                .foregroundStyle(Color.muted)
                 .padding(.leading, 22)
             }
 
@@ -305,14 +305,14 @@ struct ThoughtRow: View {
 
                     if entry.book == nil, let t = entry.title, !t.isEmpty {
                         Text(t)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(Color("TextPrimary"))
+                            .font(.geist(14.5, .semibold, relativeTo: .subheadline))
+                            .foregroundStyle(Color.ink)
                     }
 
                     Text(entry.plainTextPreview)
-                        .font(.system(size: 15.5, design: .serif))
-                        .foregroundStyle(Color("TextPrimary"))
-                        .lineSpacing(3)
+                        .font(.geist(15.5, relativeTo: .callout))
+                        .foregroundStyle(Color.ink)
+                        .lineSpacing(5)
                         .lineLimit(8)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -323,8 +323,8 @@ struct ThoughtRow: View {
 
                     if entry.threadCount > 0 {
                         Text("Show this thread · \(entry.threadCount) more")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color("Accent"))
+                            .font(.geist(14, .semibold, relativeTo: .subheadline))
+                            .foregroundStyle(Color.ink)
                             .padding(.top, 3)
                     }
 

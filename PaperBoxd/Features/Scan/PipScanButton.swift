@@ -1,47 +1,41 @@
 import SwiftUI
 
-/// Pip — the little book on the scan button.
-/// A closed book with a face, drawn in a wobbly single-weight ink line on a
-/// white circle. It blinks and glances while it waits; tap it and it startles
-/// awake for a beat, then the scanner opens.
+/// Pip — the Ask Jazy entry: an ink-line book with a face on a surface
+/// circle. It blinks and glances while it waits; tap it and it startles awake
+/// for a beat as Jazy opens. Reduced motion keeps it still.
 struct PipScanButton: View {
     var action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var blink = false
     @State private var gaze: CGFloat = 0     // -1…1 eye drift
     @State private var excited = false
-    @State private var thinking = false
 
     /// Stop-motion clock — the whole character only updates on these ticks,
     /// so the ink line boils and poses snap instead of gliding.
     private static let fps: Double = 10
-
-    // Tweaks (mirrors the design-system panel)
     private static let blinkEvery: Double = 2.4
-    private static let animationSpeed: Double = 1
-    private static let inkWobble: Double = 1.1
 
     var body: some View {
         Button {
-            // scanner opens immediately; the startle pose plays under the
-            // incoming cover transition
-            excited = true
-            action()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                excited = false
+            // Jazy opens immediately; the startle plays under the cover transition.
+            if !reduceMotion {
+                excited = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { excited = false }
             }
+            action()
         } label: {
             TimelineView(.periodic(from: .now, by: 1.0 / Self.fps)) { timeline in
                 // boil "on twos" — wobble frame advances at half the tick rate,
                 // otherwise it reads as vibration
-                let frame = Int(timeline.date.timeIntervalSinceReferenceDate * Self.fps) / 2
+                let frame = reduceMotion ? 0 : Int(timeline.date.timeIntervalSinceReferenceDate * Self.fps) / 2
                 ZStack {
                     Circle()
-                        .fill(.white)
-                        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                        .fill(Color.surface)
+                        .coverShadow()
 
-                    PipGlyph(blink: blink, gaze: gaze, excited: excited, thinking: thinking)
-                        .rotationEffect(.degrees(-3 + Self.jitter(frame, salt: 1) * 0.9 * Self.inkWobble))
+                    PipGlyph(blink: blink, gaze: gaze, excited: excited, thinking: false)
+                        .rotationEffect(.degrees(-3 + (reduceMotion ? 0 : Self.jitter(frame, salt: 1) * 0.9)))
                         .scaleEffect(excited ? 1.12 : 1)
                 }
                 .animation(nil, value: frame)
@@ -50,8 +44,8 @@ struct PipScanButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Scan a book")
-        .task { await live() }
+        .accessibilityLabel("Ask Jazy")
+        .task(id: reduceMotion) { if !reduceMotion { await live() } }
     }
 
     /// Deterministic per-frame noise in -1…1 — cheap hash, no state.
@@ -64,17 +58,16 @@ struct PipScanButton: View {
     /// Idle life: blink every few seconds, sometimes glance to a side.
     /// No withAnimation anywhere — instant snaps are the stop-motion look.
     private func live() async {
-        let speed = Self.animationSpeed
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(Self.blinkEvery / speed))
+            try? await Task.sleep(for: .seconds(Self.blinkEvery))
             blink = true
-            try? await Task.sleep(for: .seconds(0.12 / speed))
+            try? await Task.sleep(for: .seconds(0.12))
             blink = false
 
             if Bool.random() {
-                try? await Task.sleep(for: .seconds(0.5 / speed))
+                try? await Task.sleep(for: .seconds(0.5))
                 gaze = Bool.random() ? 1 : -1
-                try? await Task.sleep(for: .seconds(1.1 / speed))
+                try? await Task.sleep(for: .seconds(1.1))
                 gaze = 0
             }
         }
@@ -83,7 +76,7 @@ struct PipScanButton: View {
 
 // MARK: - Pip on his own (no button)
 
-/// Pip's face with the full pose machine, minus the white circle and the tap
+/// Pip's face with the full pose machine, minus the surface circle and the tap
 /// target — used by the Ask Jazy entry and results header.
 ///
 /// Five states: idle → blink → glance → think → tap. `thinking` pins him to the
@@ -93,6 +86,7 @@ struct PipFace: View {
     var thinking: Bool = false
     var excited: Bool = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var blink = false
     @State private var gaze: CGFloat = 0
 
@@ -101,13 +95,13 @@ struct PipFace: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0 / Self.fps)) { timeline in
             // boil "on twos" — same stepped ink wobble as the button
-            let frame = Int(timeline.date.timeIntervalSinceReferenceDate * Self.fps) / 2
-            PipGlyph(blink: blink, gaze: thinking ? 0 : gaze, excited: excited, thinking: thinking)
-                .rotationEffect(.degrees(-3 + PipScanButton.jitter(frame, salt: 1) * 0.9))
-                .scaleEffect(excited ? 1.12 : 1)
+            let frame = reduceMotion ? 0 : Int(timeline.date.timeIntervalSinceReferenceDate * Self.fps) / 2
+            PipGlyph(blink: blink, gaze: thinking ? 0 : gaze, excited: excited && !reduceMotion, thinking: thinking)
+                .rotationEffect(.degrees(-3 + (reduceMotion ? 0 : PipScanButton.jitter(frame, salt: 1) * 0.9)))
+                .scaleEffect(excited && !reduceMotion ? 1.12 : 1)
                 .animation(nil, value: frame)
         }
-        .task { await live() }
+        .task(id: reduceMotion) { if !reduceMotion { await live() } }
     }
 
     /// Idle life: blink every few seconds, sometimes glance aside. Paused while
@@ -145,23 +139,23 @@ struct PipGlyph: View {
 
     var body: some View {
         ZStack {
-            PipBookOutline().stroke(.black, style: ink)
-            PipSpineLine().stroke(.black, style: ink)
+            PipBookOutline().stroke(Color.ink, style: ink)
+            PipSpineLine().stroke(Color.ink, style: ink)
 
-            // pages block — solid gray bar detached to the right
+            // pages block — ink at 70%, detached to the right
             RoundedRectangle(cornerRadius: 1.8)
-                .fill(Color(white: 0.35))
+                .fill(Color.ink.opacity(0.7))
                 .frame(width: 3.6, height: 15)
                 .position(x: 37.2, y: 22)
 
-            PipBrow(raised: excited).stroke(.black, style: ink)
+            PipBrow(raised: excited).stroke(Color.ink, style: ink)
 
             // eyes
             HStack(spacing: 2.6) {
                 Circle().frame(width: 5.2, height: 5.2)
                 Circle().frame(width: 5.2, height: 5.2)
             }
-            .foregroundStyle(.black)
+            .foregroundStyle(Color.ink)
             .scaleEffect(x: 1, y: blink ? 0.12 : 1)
             // glance drifts up toward the brow, thinking looks aside
             .offset(x: gaze * 1.5 + (thinking ? 1.5 : 0),
@@ -169,11 +163,11 @@ struct PipGlyph: View {
             .position(x: 19.5, y: excited ? 22 : 23.5)
 
             if excited {
-                PipSparks().stroke(.black, style: ink)
+                PipSparks().stroke(Color.ink, style: ink)
             }
             if thinking {
                 PipThoughtSquiggle()
-                    .stroke(.black, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                    .stroke(Color.ink, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
             }
         }
         .frame(width: 40, height: 44)
@@ -262,7 +256,7 @@ private struct PipSparks: Shape {
 
 #Preview {
     ZStack {
-        Color(white: 0.1).ignoresSafeArea()
+        Color.paper.ignoresSafeArea()
         PipScanButton {}
     }
 }

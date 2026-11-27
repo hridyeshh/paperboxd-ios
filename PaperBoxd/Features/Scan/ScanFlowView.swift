@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Scan & Know flow coordinator. Presented modally from the dock's Scan button.
+/// Scan & Know flow coordinator. Presented full screen from Ask Jazy's scan button.
 ///
 /// Stages: Scan → Analyzing (the breakout game fills the wait while the backend scores
 /// the scanned ISBN) → Reveal (count-up) → Breakdown. The book + score + breakdown are
@@ -19,7 +19,7 @@ struct ScanFlowView: View {
 
     var body: some View {
         ZStack {
-            (stage == .scan ? Color.black : SK.bg).ignoresSafeArea()
+            ground.ignoresSafeArea()
 
             switch stage {
             case .scan:
@@ -46,7 +46,18 @@ struct ScanFlowView: View {
                 }
             }
         }
+        // The camera is always night. Inside this full-screen cover the
+        // preference scopes to the presentation (and sets a light status bar);
+        // Analyzing onwards follows the app, which is light until Phase 10.
         .preferredColorScheme(stage == .scan ? .dark : .light)
+    }
+
+    private var ground: Color {
+        switch stage {
+        case .scan: Color(rgb: 0x0B0B0A)
+        case .analyzing: Color.paper
+        case .reveal, .breakdown: Color.surface
+        }
     }
 
     private func startScan(_ code: String, title: String?) {

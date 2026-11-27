@@ -22,45 +22,45 @@ enum LegalDocKind: String, Identifiable {
     }
 }
 
-/// Full legal document rendered in a bottom sheet at signup. Content is bundled
-/// (LegalText), so this works offline — no web dependency.
+/// Full legal document as a large native sheet on surface (AppAuth 08). Content
+/// is bundled (LegalText), so this works offline — no web dependency.
 struct LegalSheetView: View {
     let kind: LegalDocKind
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                Text(kind.title).cw(.headline).foregroundStyle(Color.ink)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(CWButtonStyle(kind: .soft, size: .sm))
+            }
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     // Mirrors the banner on paperboxd.in/privacy. No effective
                     // date is set yet, so the text must not read as binding.
                     Text("Draft — not yet in effect. This document is under review and is not legally binding until an effective date is published.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(BK.ink)
-                        .padding(12)
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.ink2)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(BK.accent.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .background(Color.surface2, in: RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous))
 
                     LegalMarkdownView(text: kind.text)
                 }
-                .padding(20)
-            }
-            .background(BK.paper.ignoresSafeArea())
-            .navigationTitle(kind.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(BK.paper, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(BK.accent)
-                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 32)
             }
         }
-        // Sheet inherits the window's forced dark appearance otherwise, which
-        // would put a dark nav bar and status text over the paper document.
-        .preferredColorScheme(.light)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
     }
 }
 
@@ -85,43 +85,45 @@ struct LegalMarkdownView: View {
         if line.isEmpty {
             Spacer().frame(height: 10)
         } else if line == "---" {
-            Divider().overlay(BK.ink.opacity(0.18)).padding(.vertical, 8)
+            Rectangle().fill(Color.line).frame(height: 1).padding(.vertical, 8)
         } else if line.hasPrefix("### ") {
             Text(clean(String(line.dropFirst(4))))
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(BK.ink)
-                .padding(.top, 12).padding(.bottom, 2)
+                .font(.geist(15, .semibold, relativeTo: .subheadline))
+                .foregroundStyle(Color.ink)
+                .padding(.top, 10).padding(.bottom, 2)
         } else if line.hasPrefix("## ") {
             Text(clean(String(line.dropFirst(3))))
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(BK.ink)
-                .padding(.top, 18).padding(.bottom, 4)
+                .font(.geist(17, .semibold, relativeTo: .headline))
+                .foregroundStyle(Color.ink)
+                .padding(.top, 16).padding(.bottom, 4)
         } else if line.hasPrefix("# ") {
             Text(clean(String(line.dropFirst(2))))
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(BK.ink)
+                .cw(.title3)
+                .foregroundStyle(Color.ink)
                 .padding(.bottom, 6)
         } else if line.hasPrefix("|") {
             if line.allSatisfy({ "|-: ".contains($0) }) {
                 EmptyView()
             } else {
                 Text(line)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(BK.muted)
+                    .font(.geistMono(11, relativeTo: .caption2))
+                    .foregroundStyle(Color.muted)
                     .padding(.vertical, 1)
             }
         } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
             HStack(alignment: .top, spacing: 8) {
-                Text("•").foregroundStyle(BK.muted)
+                Text("•").foregroundStyle(Color.muted)
                 Text(clean(String(line.dropFirst(2))))
-                    .font(.system(size: 14))
-                    .foregroundStyle(BK.ink)
+                    .font(.geist(15, relativeTo: .subheadline))
+                    .lineSpacing(4)
+                    .foregroundStyle(Color.ink2)
             }
             .padding(.vertical, 2)
         } else {
             Text(clean(line))
-                .font(.system(size: 14))
-                .foregroundStyle(BK.ink)
+                .font(.geist(15, relativeTo: .subheadline))
+                .lineSpacing(4)
+                .foregroundStyle(Color.ink2)
                 .padding(.vertical, 3)
         }
     }

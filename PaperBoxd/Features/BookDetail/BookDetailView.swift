@@ -1,39 +1,33 @@
 import SwiftUI
 
+/// AppBook: a band in the cover's own colour at the top, paper below, one row
+/// of five actions, and the sections the web Book has. Every action opens a
+/// native sheet or alert over the page.
 struct BookDetailView: View {
     let bookId: String
     let user: User
+    /// Set when Ask Jazy opened this page: keeps the why ("From Ask Jazy · 94 match").
+    var jazyMatch: (percent: Int, ask: String)?
 
     @StateObject private var viewModel: BookDetailViewModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var coverTint: CoverTint?
+    @State private var scrolled = false
     @State private var descriptionExpanded = false
-    @State private var showShare = false
+    @State private var showAllReviews = false
+    @State private var sheet: BookSheet?
     @State private var showWrite = false
-    @State private var showLibrarySheet = false
     @State private var showReader = false
-    @State private var activePanel: InlinePanel?
-    @State private var likePulse = 0
-    @State private var reportReviewTarget: BookReview?
     @State private var showRateGate = false
+    @State private var reportReviewTarget: BookReview?
+    @State private var shelvedTick = 0
 
-    /// Inline drop-down panels below the action row.
-    private enum InlinePanel { case rate, review }
+    private enum BookSheet: String, Identifiable { case shelve, rate, review, pages, share, addToList; var id: String { rawValue } }
 
-    private let line = BK.ink
-
-    /// The book's status for the share card, mirroring the shelf state. `nil`
-    /// when the book isn't in the user's library — the card then hides the badge.
-    private var shareStatus: ShareStatus? {
-        if viewModel.bookState.isRead { return .finished }
-        if viewModel.bookState.isOnShelf { return .reading }
-        if viewModel.bookState.isTBR { return .want }
-        if viewModel.bookState.isLiked { return .favourite }
-        return nil
-    }
-
-    init(bookId: String, user: User) {
+    init(bookId: String, user: User, jazyMatch: (percent: Int, ask: String)? = nil) {
         self.bookId = bookId
         self.user = user
+        self.jazyMatch = jazyMatch
         _viewModel = StateObject(wrappedValue: BookDetailViewModel(bookId: bookId, user: user))
     }
 
@@ -45,49 +39,87 @@ struct BookDetailView: View {
     }
     #endif
 
+    // MARK: - Derived state
+
+    private var state: UserBookState { viewModel.bookState }
+    private var currentPage: Int { viewModel.progress?.currentPage ?? 0 }
+    private var isFinished: Bool { state.isRead }
+    /// The server files a part-read book as to-read, so pages count as reading.
+    private var isReading: Bool { !isFinished && (state.isOnShelf || currentPage > 0) }
+    private var rated: Bool { (viewModel.myReview?.rating ?? 0) > 0 }
+    private var reviewed: Bool { !(viewModel.myReview?.review ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var shelfLabel: String {
+        if isFinished { return "Finished" }
+        if isReading { return "Reading" }
+        if state.isTBR { return "TBR" }
+        return "Shelve"
+    }
+
+    /// The band's status pill: "Reading · p. 212", "Finished · 21 Nov".
+    private var statusLine: String? {
+        if isFinished { return BookDates.short(viewModel.progress?.finishedAt).map { "Finished · \($0)" } ?? "Finished" }
+        if isReading { return currentPage > 0 ? "Reading · p. \(currentPage)" : "Reading" }
+        if state.isTBR { return "Want to read" }
+        return nil
+    }
+
+    /// The share card's status, mirroring the shelf; nil hides the badge.
+    private var shareStatus: ShareStatus? {
+        if isFinished { return .finished }
+        if isReading { return .reading }
+        if state.isTBR { return .want }
+        if state.isLiked { return .favourite }
+        return nil
+    }
+
+    private var bandColor: Color { coverTint?.color ?? Color.surface2 }
+    private var bandText: Color { coverTint?.text ?? Color.ink }
+    private var bandIsDark: Bool { coverTint?.tone == .paper }
+
+    // MARK: - Body
+
     var body: some View {
-        ZStack(alignment: .bottom) {
-            BK.paper.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                miniHeader
-
-                if viewModel.isLoading {
-                    loadingView
-                } else if let book = viewModel.book {
-                    content(book)
-                } else if let error = viewModel.errorMessage {
-                    errorView(error)
-                }
-            }
-
-            if viewModel.book != nil {
-                bottomDock
+        Group {
+            if let book = viewModel.book {
+                page(book)
+            } else if viewModel.isLoading {
+                skeleton
+            } else {
+                CalmState(.error(message: viewModel.errorMessage ?? "Shelf jammed — try again") {
+                    Task { await viewModel.retry() }
+                })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .environment(\.colorScheme, .light)   // book page is light-mode only
-        .preferredColorScheme(.light)
-        .navigationBarHidden(true)
-        .overlay(toastOverlay, alignment: .bottom)
+        .background(Color.paper.ignoresSafeArea())
+        .navigationTitle(scrolled ? (viewModel.book?.title ?? "") : "")
+        .navigationBarTitleDisplayMode(.inline)
+        // The bar takes the band's colour until the title scrolls under it, so
+        // the band runs to the top edge; then it's paper with the title.
+        .toolbarBackground(scrolled ? Color.paper : bandColor, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(!scrolled && bandIsDark ? .dark : .light, for: .navigationBar)
+        .toolbar { toolbarItems }
         .hidesBottomDock()
-        .toolbar(.hidden, for: .tabBar)
-        .confirmationDialog(
-            "Report review",
-            isPresented: Binding(
-                get: { reportReviewTarget != nil },
-                set: { if !$0 { reportReviewTarget = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
+        .cwToast($viewModel.toastMessage)
+        .sensoryFeedback(.success, trigger: shelvedTick)
+        .task(id: viewModel.book?.id) {
+            guard let book = viewModel.book else { return }
+            let loaded = await CoverTint.load(url: book.coverURL, title: book.title)
+            withAnimation(.cwInOut(0.6)) { coverTint = loaded }
+        }
+        .confirmationDialog("Report review", isPresented: Binding(
+            get: { reportReviewTarget != nil },
+            set: { if !$0 { reportReviewTarget = nil } }
+        ), titleVisibility: .visible) {
             ForEach(ModerationService.reportReasons, id: \.self) { reason in
                 Button(reason) {
                     guard let target = reportReviewTarget else { return }
                     Task {
-                        try? await ModerationService.report(
-                            contentType: "review",
-                            contentID: "book:\(bookId):user:\(target.userID)",
-                            reason: reason
-                        )
+                        try? await ModerationService.report(contentType: "review",
+                                                            contentID: "book:\(bookId):user:\(target.userID)",
+                                                            reason: reason)
                     }
                 }
             }
@@ -98,15 +130,11 @@ struct BookDetailView: View {
         } message: {
             Text("Rating and reviewing open up once you're \(BookDetailViewModel.minPagesToRate) pages in — or once you've marked the book as finished.")
         }
-        .sheet(isPresented: $showShare) {
-            if let book = viewModel.book {
-                BookShareSheet(book: book, user: user, status: shareStatus, userRating: viewModel.myReview?.rating, note: viewModel.myReview?.review)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.hidden)
-            }
+        .sheet(item: $sheet) { which in
+            if let book = viewModel.book { sheetContent(which, book) }
         }
         .sheet(isPresented: $viewModel.showFinishSheet) {
-            FinishSheet(viewModel: viewModel, user: user, onWriteNote: { showWrite = true })
+            FinishSheet(viewModel: viewModel)
         }
         .fullScreenCover(isPresented: $showWrite) {
             if let book = viewModel.book {
@@ -118,959 +146,689 @@ struct BookDetailView: View {
                 GutenbergReaderView(title: book.title, url: url)
             }
         }
-        .sheet(isPresented: $showLibrarySheet) {
-            AddToLibrarySheet(current: viewModel.currentShelf) { target in
-                showLibrarySheet = false
-                Task { await viewModel.selectShelf(target) }
-            }
-            .presentationDetents([.height(340)])
-            .presentationDragIndicator(.hidden)
-            .environment(\.colorScheme, .light)
-        }
     }
 
-    // MARK: - Mini header (brutalist)
-
-    private var miniHeader: some View {
-        HStack {
-            squareIcon("chevron.left") { dismiss() }
-            Spacer()
-            if let book = viewModel.book, !book.categories.isEmpty {
-                Text(book.categories.prefix(2).joined(separator: " · ").uppercased())
-                    .font(PB.mono(9)).tracking(1.5)
-                    .foregroundStyle(BK.muted)
-                    .lineLimit(1)
-            }
-            Spacer()
-            squareIcon("square.and.pencil") { showWrite = true }
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
-        .background(BK.paper)
-        .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 2) }
-    }
-
-    private func squareIcon(_ system: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(BK.ink)
-                .frame(width: 36, height: 36)
-                .overlay(Rectangle().strokeBorder(line, lineWidth: 2))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Scroll content
-
-    private func content(_ book: Book) -> some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                coverBlock(book)
-                titleBlock(book)
-                statStrip(book)
-
-                VStack(spacing: 16) {
-                    progressCard
-                    actionRow
-                    inlinePanel
-                    descriptionSection(book)
-                    readNowSection(book)
-                    similarSection
-                    friendsSaySection
-                    reviewsSection
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 18)
-            }
-            .padding(.bottom, 120)
-            // Pin content to the scroll viewport width. On iOS 17/18 a horizontal
-            // ScrollView (Readers also enjoyed) nested in this vertical ScrollView
-            // can report an oversized width, stretching the whole column and
-            // shifting/clipping every row. This hard frame stops that.
-            .frame(maxWidth: .infinity)
-            .containerRelativeFrame(.horizontal)
-        }
-    }
-
-    // MARK: - Cover + friends
-
-    private func coverBlock(_ book: Book) -> some View {
-        VStack(spacing: 14) {
-            ZStack(alignment: .topLeading) {
-                Rectangle().fill(line)
-                    .frame(width: 150, height: 225)
-                    .offset(x: 8, y: 8)
-                BookCoverView(url: book.coverURL, width: 150, cornerRadius: 0)
-                    .overlay(Rectangle().strokeBorder(line, lineWidth: 2.5))
-            }
-            .padding(.trailing, 8).padding(.bottom, 8)
-
-            if !viewModel.friendsOnBook.isEmpty {
-                HStack(spacing: 8) {
-                    HStack(spacing: -7) {
-                        ForEach(viewModel.friendsOnBook.prefix(3)) { friend in
-                            avatarBadge(friend)
+    @ToolbarContentBuilder
+    private var toolbarItems: some ToolbarContent {
+        if let book = viewModel.book {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { sheet = .share } label: { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel("Share")
+                Menu {
+                    Button { showWrite = true } label: { Label("Write a thought", systemImage: "square.and.pencil") }
+                    if let link = URL(string: "https://paperboxd.in/b/\(book.slug ?? book.id)") {
+                        Button {
+                            UIPasteboard.general.url = link
+                            viewModel.toastMessage = "Link copied"
+                        } label: { Label("Copy link", systemImage: "link") }
+                    }
+                    if viewModel.currentShelf != nil {
+                        Button(role: .destructive) { shelve(nil) } label: {
+                            Label("Remove from library", systemImage: "minus.circle")
                         }
                     }
-                    Text(friendsReadingCopy.uppercased())
-                        .font(PB.mono(9)).tracking(1)
-                        .foregroundStyle(BK.ink)
-                }
-                .padding(.horizontal, 11).padding(.vertical, 6)
-                .overlay(Rectangle().strokeBorder(line, lineWidth: 2))
+                } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
             }
         }
-        .padding(.top, 16)
     }
 
-    private func avatarBadge(_ friend: FriendOnBook) -> some View {
-        ZStack {
-            if let urlStr = friend.avatarURL,
-               let url = URL(string: urlStr.replacingOccurrences(of: "http://", with: "https://")) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let img): img.resizable().scaledToFill()
-                    default: PB.avatarGradient
-                    }
+    // MARK: - Page
+
+    private func page(_ book: Book) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                band(book)
+                actionRow
+                if let jazyMatch { fromJazy(jazyMatch).padding(.horizontal, CW.gutter).padding(.top, 16) }
+                if isFinished {
+                    mineCard
+                    similarRail(eyebrow: "From readers who loved this", title: "Readers like you also loved", width: 88)
+                } else if isReading {
+                    PageProgressView(
+                        progress: viewModel.progress,
+                        bookPageCount: book.pageCount,
+                        onUpdate: { cp, tp in await viewModel.updateProgress(currentPage: cp, totalPages: tp) },
+                        onOpenLog: { sheet = .pages }
+                    )
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 16)
                 }
-            } else {
-                PB.avatarGradient
-                Text(friend.displayName.prefix(1).uppercased())
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.white)
+                proof
+                ratings
+                about(book)
+                ReadNowSection(book: book, onReadFree: { showReader = true })
+                liveLine
+                friendsSay
+                allReviews
+                if !isFinished {
+                    similarRail(eyebrow: "Readers also enjoyed", title: "If this stayed with you", width: CW.coverM)
+                }
+                details(book)
             }
+            .padding(.bottom, 48)
         }
-        .frame(width: 20, height: 20)
-        .overlay(Rectangle().strokeBorder(BK.paper, lineWidth: 1.5))
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top > 300
+        } action: { _, past in
+            withAnimation(.cwOut(CW.d2)) { scrolled = past }
+        }
     }
 
-    private var friendsReadingCopy: String {
-        let activeCount = viewModel.friendsReadingCount
-        if activeCount > 0 {
-            return "\(activeCount) friend\(activeCount == 1 ? "" : "s") reading"
-        }
-        let n = viewModel.friendsOnBook.count
-        return "\(n) of your friends"
-    }
+    // MARK: - Band
 
-    // MARK: - Title block
+    private func band(_ book: Book) -> some View {
+        VStack(spacing: 0) {
+            BookCoverView(url: book.coverURL, width: 132, cornerRadius: 0, title: book.title, author: book.authorLine, lifted: true)
+                .accessibilityHidden(true)
 
-    private func titleBlock(_ book: Book) -> some View {
-        VStack(spacing: 8) {
-            Text(book.title.uppercased())
-                .font(.system(size: 30, weight: .black))
-                .tracking(-1)
-                .foregroundStyle(BK.ink)
+            Text(book.title)
+                .font(.geist(24, .semibold, relativeTo: .title2))
+                .tracking(-0.72)
                 .multilineTextAlignment(.center)
-                .lineSpacing(0)
-                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .accessibilityAddTraits(.isHeader)
 
-            if let tagline = bookTagline(book) {
-                Text(tagline)
-                    .font(PB.serifItalic(15))
-                    .foregroundStyle(BK.ink.opacity(0.85))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .padding(.horizontal, 30)
-            }
-
-            // Each author opens their own page — same destination the web
-            // /authors/[name] route serves.
             if !book.authors.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(Array(book.authors.enumerated()), id: \.offset) { idx, author in
-                        if idx > 0 {
-                            Text("·").font(PB.mono(10)).foregroundStyle(BK.muted)
-                        }
                         NavigationLink(value: AuthorNav(name: author)) {
-                            Text(author.uppercased())
-                                .font(PB.mono(10)).tracking(1.5)
-                                .foregroundStyle(BK.ink)
-                                .underline()
+                            Text(author + (idx == book.authors.count - 1 ? " →" : ","))
+                                .font(.geist(15, relativeTo: .callout))
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .multilineTextAlignment(.center)
+                .opacity(0.86)
+                .padding(.top, 4)
+            }
+
+            if let meta = metaLine(book) {
+                Text(meta)
+                    .font(.geistMono(11, .medium, relativeTo: .caption2))
+                    .tracking(1.32)
+                    .textCase(.uppercase)
+                    .multilineTextAlignment(.center)
+                    .opacity(0.74)
+                    .padding(.top, 10)
+            }
+
+            if let r = ratingLine(book) {
+                HStack(spacing: 8) {
+                    StarRow(rating: r.value, size: 13, on: bandText, off: bandText.opacity(0.25))
+                    Text(r.line).font(.geistMono(13, relativeTo: .footnote)).monospacedDigit().opacity(0.86)
+                }
+                .padding(.top, 10)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(String(format: "Rated %.1f. ", r.value) + r.line)
+            }
+
+            if let statusLine {
+                Text(statusLine)
+                    .font(.geistMono(11, .semibold, relativeTo: .caption2))
+                    .tracking(0.88)
+                    .textCase(.uppercase)
+                    .foregroundStyle(Color(rgb: 0xF6F6F4))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 28)
+                    .background(Color(rgb: 0x111110).opacity(0.88), in: Capsule())
+                    .padding(.top, 12)
             }
         }
-        .padding(.top, 16).padding(.bottom, 18)
-    }
-
-    // MARK: - Stat strip (brutalist)
-
-    private func statStrip(_ book: Book) -> some View {
-        HStack(spacing: 0) {
-            // Paperboxd's own average once readers have rated it; the
-            // publisher's number, labelled as such, until then.
-            if let r = viewModel.readerStats?.rating {
-                statCell(String(format: "%.1f", r), "Paperboxd")
-            } else {
-                statCell(book.averageRating.map { String(format: "%.1f", $0) } ?? "—", "Publisher")
-            }
-            Rectangle().fill(line).frame(width: 2)
-            if let reads = viewModel.readerStats?.reads, reads > 0 {
-                statCell("\(reads)", "Finished")
-            } else {
-                statCell(readingTime(book), "Time to read")
-            }
-            Rectangle().fill(line).frame(width: 2)
-            // The conversation beats the page count once there is one.
-            if viewModel.thoughtsCount > 0 {
-                statCell("\(viewModel.thoughtsCount)", "Thoughts")
-            } else {
-                statCell(book.pageCount.map { "\($0)" } ?? "—", "Pages")
-            }
-        }
-        .frame(height: 62)
-        .overlay(alignment: .top) { Rectangle().fill(line).frame(height: 2) }
-        .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 2) }
-    }
-
-    private func statCell(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.system(size: 20, weight: .black))
-                .tracking(-0.5)
-                .foregroundStyle(BK.ink)
-            Text(label.uppercased())
-                .font(PB.mono(8)).tracking(1.2)
-                .foregroundStyle(BK.muted)
-        }
+        .foregroundStyle(bandText)
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 8)
+        .padding(.bottom, 22)
+        // Runs up under the bar and into the pull-down overscroll.
+        .background(bandColor.padding(.top, -600))
     }
 
-    private func bookTagline(_ book: Book) -> String? {
-        guard let desc = book.description else { return nil }
-        let firstSentence = desc.split(whereSeparator: { ".!?".contains($0) }).first.map(String.init) ?? desc
-        let trimmed = firstSentence.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > 20, trimmed.count < 140 else { return nil }
-        return trimmed + "."
+    private func metaLine(_ book: Book) -> String? {
+        let parts = [book.publishedYear, book.pageCount.map { "\($0) pages" }, book.categories.first].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func readingTime(_ book: Book) -> String {
-        guard let pages = book.pageCount, pages > 0 else { return "—" }
-        let totalMin = Int((Double(pages) / 40.0 * 60.0).rounded())
-        let h = totalMin / 60
-        let m = totalMin % 60
-        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
-    }
-
-    // MARK: - Progress card
-
-    @ViewBuilder
-    private var progressCard: some View {
-        if let book = viewModel.book,
-           book.pageCount != nil || (viewModel.progress?.onShelf ?? false) {
-            PageProgressView(
-                progress: viewModel.progress,
-                bookPageCount: book.pageCount,
-                isSaving: viewModel.isSavingProgress,
-                onUpdate: { cp, tp in await viewModel.updateProgress(currentPage: cp, totalPages: tp) }
-            )
+    /// Paperboxd's own average once readers have rated it; the publisher's,
+    /// labelled as such, until then.
+    private func ratingLine(_ book: Book) -> (value: Double, line: String)? {
+        if let r = viewModel.readerStats?.rating, let n = viewModel.readerStats?.ratingsCount, n > 0 {
+            return (r, String(format: "%.1f · ", r) + "\(n.formatted()) rating\(n == 1 ? "" : "s")")
         }
+        if let r = book.averageRating { return (r, String(format: "%.1f · publisher", r)) }
+        return nil
     }
 
-    // MARK: - Action row (Review / Rate / Share)
+    // MARK: - Actions
 
     private var actionRow: some View {
-        HStack(spacing: 8) {
-            actionTile(icon: "square.and.pencil", label: "Review", active: activePanel == .review) {
-                togglePanel(.review)
+        HStack(alignment: .top, spacing: 4) {
+            action(shelfLabel, icon: viewModel.currentShelf == nil ? "plus" : "checkmark", on: viewModel.currentShelf != nil) {
+                sheet = .shelve
             }
-            let rated = (viewModel.myReview?.rating ?? 0) > 0
-            actionTile(
-                icon: "star",
-                label: rated ? "\(viewModel.myReview!.rating!)/5" : "Rate",
-                active: activePanel == .rate || rated
-            ) { togglePanel(.rate) }
-            actionTile(icon: "square.and.arrow.up", label: "Share", active: false) { showShare = true }
+            action(state.isLiked ? "Liked" : "Like", icon: state.isLiked ? "heart.fill" : "heart", on: state.isLiked) {
+                Task { await viewModel.toggleLike() }
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: state.isLiked) { _, liked in liked }
+            action(rated ? "Rated" : "Rate", icon: rated ? "star.fill" : "star", on: rated) { gated(.rate) }
+            action("Review", icon: "square.and.pencil", on: reviewed) { gated(.review) }
+            if isFinished {
+                action("Share", icon: "square.and.arrow.up", on: false) { sheet = .share }
+            } else {
+                action("Progress", icon: "chart.bar", on: false) { sheet = .pages }
+            }
         }
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 14)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
-    /// Opening the rate/review panel is gated on reading progress; a gated tap
-    /// explains the rule rather than silently doing nothing.
-    private func togglePanel(_ panel: InlinePanel) {
-        guard viewModel.canRate else {
-            showRateGate = true
-            return
-        }
-        withAnimation(.snappy(duration: 0.24, extraBounce: 0.08)) {
-            activePanel = (activePanel == panel) ? nil : panel
-        }
-    }
-
-    private func actionTile(
-        icon: String,
-        label: String,
-        active: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
+    private func action(_ label: String, icon: String, on: Bool, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
             VStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 18, weight: .medium))
-                Text(label.uppercased())
-                    .font(PB.mono(9, .semibold)).tracking(1)
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(on ? Color.onInk : Color.ink)
+                    .frame(width: 48, height: 48)
+                    .background(on ? Color.ink : Color.surface2, in: Circle())
+                    .contentTransition(.symbolEffect(.replace))
+                Text(label)
+                    .font(.geist(12, .medium, relativeTo: .caption))
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(active ? BK.paper : BK.ink)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(BrutalButtonStyle(
-            fill: active ? BK.accent : BK.paper,
-            shadowColor: .clear, borderWidth: 2, offset: 3
-        ))
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .animation(.cwOut(CW.d2), value: on)
     }
 
-    // MARK: - Inline rate / review panels
-
-    private var hasReviewOrRating: Bool {
-        let r = viewModel.myReview
-        return (r?.rating ?? 0) > 0 || !(r?.review ?? "").isEmpty
+    /// Rate and Review wait for 20 pages (or a finish); a gated tap explains why.
+    private func gated(_ which: BookSheet) {
+        guard viewModel.canRate else { showRateGate = true; return }
+        sheet = which
     }
 
-    private func deleteMyReview() {
-        Task {
-            let ok = await viewModel.deleteReview()
-            if ok { withAnimation(.snappy(duration: 0.22)) { activePanel = nil } }
-        }
+    private func shelve(_ target: BookDetailViewModel.LibraryShelf?) {
+        sheet = nil
+        if target != nil { shelvedTick += 1 }
+        Task { await viewModel.selectShelf(target) }
     }
 
     @ViewBuilder
-    private var inlinePanel: some View {
-        switch activePanel {
+    private func sheetContent(_ which: BookSheet, _ book: Book) -> some View {
+        switch which {
+        case .shelve:
+            ShelveSheet(current: viewModel.currentShelf, onSelect: shelve,
+                        onAddToList: user.username.map { _ in { sheet = .addToList } })
         case .rate:
-            RatePanel(
-                initial: viewModel.myReview?.rating ?? 0,
-                isSubmitting: viewModel.isSubmittingReview,
-                canDelete: hasReviewOrRating,
-                onSubmit: { rating in
-                    Task {
-                        let ok = await viewModel.submitReview(rating: rating, review: viewModel.myReview?.review)
-                        if ok { withAnimation(.snappy(duration: 0.22)) { activePanel = nil } }
-                    }
-                },
-                onDelete: deleteMyReview,
-                onClose: { togglePanel(.rate) }
-            )
-            .transition(.brutalReveal)
+            RateSheet(initial: viewModel.myReview?.rating ?? 0,
+                      isSubmitting: viewModel.isSubmittingReview,
+                      canDelete: rated || reviewed,
+                      onSave: { rating in
+                          Task { if await viewModel.submitReview(rating: rating, review: viewModel.myReview?.review) { sheet = nil } }
+                      },
+                      onDelete: removeReview)
         case .review:
-            ReviewPanel(
-                initial: viewModel.myReview?.review ?? "",
-                isSubmitting: viewModel.isSubmittingReview,
-                canDelete: hasReviewOrRating,
-                onPost: { text in
-                    Task {
-                        let ok = await viewModel.submitReview(rating: viewModel.myReview?.rating ?? 0, review: text)
-                        if ok { withAnimation(.snappy(duration: 0.22)) { activePanel = nil } }
-                    }
-                },
-                onDelete: deleteMyReview,
-                onClose: { togglePanel(.review) }
-            )
-            .transition(.brutalReveal)
-        case .none:
-            EmptyView()
+            ReviewSheet(initial: viewModel.myReview?.review ?? "",
+                        isSubmitting: viewModel.isSubmittingReview,
+                        canDelete: rated || reviewed,
+                        onPost: { text in
+                            Task { if await viewModel.submitReview(rating: viewModel.myReview?.rating ?? 0, review: text) { sheet = nil } }
+                        },
+                        onDelete: removeReview)
+        case .pages:
+            LogPagesSheet(page: currentPage,
+                          total: viewModel.progress?.totalPages ?? book.pageCount ?? 0,
+                          finishLine: PageProgressView.finishLine(viewModel.progress?.estimatedFinishDate),
+                          onSave: { cp, tp in Task { await viewModel.updateProgress(currentPage: cp, totalPages: tp) } })
+        case .share:
+            BookShareSheet(book: book, user: user, status: shareStatus, userRating: viewModel.myReview?.rating)
+        case .addToList:
+            AddToListSheet(book: book, username: user.username ?? "")
         }
+    }
+
+    private func removeReview() {
+        Task { if await viewModel.deleteReview() { sheet = nil } }
     }
 
     // MARK: - Sections
 
-    private func brutalSectionHeader(_ num: String, _ title: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(num).font(PB.mono(10)).foregroundStyle(BK.muted)
-            Text(title.uppercased())
-                .font(.system(size: 13, weight: .black)).tracking(0.5)
-                .foregroundStyle(BK.ink)
-            Spacer()
-        }
-        .padding(.bottom, 6)
-        .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 2) }
-    }
-
-    @ViewBuilder
-    private func descriptionSection(_ book: Book) -> some View {
-        if let desc = book.description, !desc.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                brutalSectionHeader("01", "About this book")
-                Text(desc)
-                    .font(.system(size: 15, design: .serif))
-                    .foregroundStyle(BK.ink.opacity(0.9))
-                    .lineSpacing(5)
-                    .lineLimit(descriptionExpanded ? nil : 6)
-                if desc.count > 280 {
-                    Button(descriptionExpanded ? "SHOW LESS" : "READ MORE") {
-                        withAnimation(.easeInOut(duration: 0.2)) { descriptionExpanded.toggle() }
-                    }
-                    .font(PB.mono(10, .semibold)).tracking(1)
-                    .foregroundStyle(BK.accent)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func readNowSection(_ book: Book) -> some View {
-        if let links = book.readLinks {
-            ReadNowSection(links: links, header: AnyView(brutalSectionHeader("02", "Read now")), onReadFree: { showReader = true })
-        }
-    }
-
-    @ViewBuilder
-    private var similarSection: some View {
-        if !viewModel.similarBooks.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                brutalSectionHeader("03", "Readers also enjoyed")
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(viewModel.similarBooks) { item in
-                            NavigationLink(value: item.id) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    BookCoverView(url: item.coverURL, width: 84, cornerRadius: 0)
-                                        .overlay(Rectangle().strokeBorder(line, lineWidth: 1.5))
-                                    Text(item.title)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(BK.ink)
-                                        .lineLimit(2).frame(width: 84, alignment: .leading)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var friendsSaySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            brutalSectionHeader("04", "What friends say")
-            if viewModel.friendReviews.isEmpty {
-                Text("No reviews from people you follow yet.")
-                    .font(PB.serifItalic(13))
-                    .foregroundStyle(BK.muted)
-            } else {
-                VStack(spacing: 14) {
-                    ForEach(viewModel.friendReviews.prefix(5)) { review in
-                        friendReviewRow(review)
-                    }
-                }
-            }
-        }
-    }
-
-    private func friendReviewRow(_ review: FriendBookReview) -> some View {
-        HStack(alignment: .top, spacing: 11) {
-            ZStack {
-                if let urlStr = review.avatarURL,
-                   let url = URL(string: urlStr.replacingOccurrences(of: "http://", with: "https://")) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let img): img.resizable().scaledToFill()
-                        default: PB.avatarGradient
-                        }
-                    }
-                } else {
-                    PB.avatarGradient
-                    Text(review.displayName.prefix(1).uppercased())
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 34, height: 34)
-            .overlay(Rectangle().strokeBorder(line, lineWidth: 2))
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(review.displayName)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(BK.ink)
-                    Spacer(minLength: 4)
-                    if let rating = review.rating, rating > 0 {
-                        Text(starsString(rating))
-                            .font(.system(size: 11))
-                            .foregroundStyle(BK.accent)
-                    }
-                }
-                if let text = review.review {
-                    Text(text)
-                        .font(.system(size: 13.5, design: .serif))
-                        .foregroundStyle(BK.ink.opacity(0.88))
-                        .lineSpacing(3)
-                        .lineLimit(5)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var reviewsSection: some View {
-        if !viewModel.reviews.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                brutalSectionHeader("05", "All reviews")
-                ForEach(Array(viewModel.reviews.enumerated()), id: \.element.id) { idx, review in
-                    BookReviewRow(review: review, onReport: { reportReviewTarget = review })
-                        .overlay(alignment: .top) {
-                            if idx > 0 { Rectangle().fill(line.opacity(0.3)).frame(height: 1) }
-                        }
-                }
-            }
-        }
-    }
-
-    private func starsString(_ rating: Int) -> String {
-        let n = max(0, min(rating, 5))
-        return String(repeating: "★", count: n) + String(repeating: "☆", count: 5 - n)
-    }
-
-    // MARK: - Bottom dock (brutalist)
-
-    private var bottomDock: some View {
-        HStack(spacing: 10) {
-            Button { showLibrarySheet = true } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: viewModel.currentShelf == nil ? "plus" : "checkmark")
-                        .font(.system(size: 15, weight: .bold))
-                    Text(dockLabel.uppercased())
-                        .font(.system(size: 15, weight: .black)).tracking(0.5)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(BK.paper)
-                .frame(maxWidth: .infinity).frame(height: 52)
-            }
-            .buttonStyle(BrutalButtonStyle(
-                fill: viewModel.currentShelf == nil ? BK.ink : BK.accent,
-                shadowColor: BK.accent, offset: 4
-            ))
-
-            Button {
-                if !viewModel.bookState.isLiked { likePulse &+= 1 }
-                Task { await viewModel.toggleLike() }
-            } label: {
-                Image(systemName: viewModel.bookState.isLiked ? "heart.fill" : "heart")
-                    .font(.system(size: 20))
-                    .foregroundStyle(viewModel.bookState.isLiked ? PB.likeRed : BK.ink)
-                    .popEffect(trigger: likePulse)
-                    .frame(width: 56, height: 52)
-            }
-            .buttonStyle(BrutalButtonStyle(
-                fill: BK.paper,
-                shadowColor: line, offset: 4
-            ))
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 26)
-        .background(BK.paper)
-        .overlay(alignment: .top) { Rectangle().fill(line).frame(height: 3) }
-    }
-
-    private var dockLabel: String {
-        switch viewModel.currentShelf {
-        case .bookshelf: return "On Bookshelf"
-        case .tbr:       return "On TBR"
-        case .read:      return "Read"
-        case nil:        return "Add to Library"
-        }
-    }
-
-    // MARK: - Loading / Error
-
-    private var loadingView: some View {
-        VStack { Spacer(); PBSpinner(); Spacer() }
-            .frame(maxWidth: .infinity)
-    }
-
-    private func errorView(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Text(message).font(.system(size: 14)).foregroundStyle(BK.muted)
-                .multilineTextAlignment(.center).padding(.horizontal, 40)
-            Button("Retry") { Task { await viewModel.retry() } }
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(BK.accent)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - Toast
-
-    @ViewBuilder
-    private var toastOverlay: some View {
-        if let msg = viewModel.toastMessage {
-            Text(msg.uppercased())
-                .font(PB.mono(10, .semibold)).tracking(1)
-                .foregroundStyle(BK.paper)
-                .padding(.horizontal, 15).padding(.vertical, 9)
-                .background(BK.ink)
-                .overlay(Rectangle().strokeBorder(BK.accent, lineWidth: 2))
-                .padding(.bottom, 100)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .onAppear {
-                    Task {
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
-                        withAnimation { viewModel.toastMessage = nil }
-                    }
-                }
-        }
-    }
-}
-
-// MARK: - Add to Library sheet (3 shelves)
-
-private struct AddToLibrarySheet: View {
-    let current: BookDetailViewModel.LibraryShelf?
-    let onSelect: (BookDetailViewModel.LibraryShelf?) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    private let line = BK.ink
-
-    private struct Option {
-        let shelf: BookDetailViewModel.LibraryShelf
-        let icon: String
-        let title: String
-        let sub: String
-    }
-
-    private let options: [Option] = [
-        .init(shelf: .bookshelf, icon: "books.vertical", title: "Add to Bookshelf",
-              sub: "Books you own — lands on your bookshelf"),
-        .init(shelf: .tbr, icon: "clock", title: "Add to TBR",
-              sub: "To-be-read — your want-to-read queue"),
-        .init(shelf: .read, icon: "checkmark.circle", title: "Mark as Read",
-              sub: "Finished — 100% progress on your bookshelf"),
-    ]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("ADD TO LIBRARY")
-                    .font(.system(size: 15, weight: .black)).tracking(0.5)
-                    .foregroundStyle(BK.ink)
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(BK.ink)
-                        .frame(width: 30, height: 30)
-                        .overlay(Rectangle().strokeBorder(line, lineWidth: 2))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 14)
-            .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 2) }
-
-            ForEach(options, id: \.shelf) { opt in
-                let on = current == opt.shelf
-                Button { onSelect(on ? nil : opt.shelf) } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: opt.icon)
-                            .font(.system(size: 18, weight: .medium))
-                            .frame(width: 36, height: 36)
-                            .overlay(Rectangle().strokeBorder(on ? BK.paper : line, lineWidth: 2))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(opt.title.uppercased())
-                                .font(.system(size: 15, weight: .bold)).tracking(0.3)
-                            Text(opt.sub)
-                                .font(PB.mono(9))
-                                .foregroundStyle(on ? BK.paper.opacity(0.85) : BK.muted)
-                        }
-                        Spacer()
-                        if on {
-                            Image(systemName: "checkmark").font(.system(size: 15, weight: .black))
-                        }
-                    }
-                    .foregroundStyle(on ? BK.paper : BK.ink)
-                    .padding(.horizontal, 16).padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(on ? BK.accent : BK.paper)
-                    .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 2) }
-                }
-                .buttonStyle(.plain)
+    /// AppJazyMatch 06: a quiet line under the actions with the ask that found it.
+    private func fromJazy(_ origin: (percent: Int, ask: String)) -> some View {
+        HStack(spacing: 12) {
+            PipGlyph(blink: false, gaze: 0, excited: false, thinking: false)
+                .pipSized(22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("From Ask Jazy · \(origin.percent) match").cw(.label).foregroundStyle(Color.muted)
+                Text("“\(origin.ask)”")
+                    .font(.geist(13, relativeTo: .footnote))
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
-        .background(BK.paper)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .bookCard(radius: 14)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Finished: your stars and your thought lead.
+    @ViewBuilder
+    private var mineCard: some View {
+        if let mine = viewModel.myReview, rated || reviewed {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Your rating").cw(.label).foregroundStyle(Color.muted)
+                    Spacer()
+                    if let date = BookDates.short(mine.reviewedAt) { Text(date).cw(.label).foregroundStyle(Color.muted) }
+                }
+                if let r = mine.rating, r > 0 {
+                    StarRow(rating: Double(r), size: 18, on: Color.ink, off: Color.surface3)
+                        .accessibilityLabel("\(r) of 5 stars")
+                }
+                if reviewed, let text = mine.review {
+                    Text(text).cw(.callout).foregroundStyle(Color.ink2)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .bookCard()
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 16)
+        }
+    }
+
+    @ViewBuilder
+    private var proof: some View {
+        let friends = viewModel.friendsOnBook
+        if !friends.isEmpty {
+            HStack(spacing: 12) {
+                HStack(spacing: -8) {
+                    ForEach(friends.prefix(3)) { friend in
+                        AvatarView(url: friend.avatarURL?.replacingOccurrences(of: "http://", with: "https://"),
+                                   size: 28, name: friend.displayName)
+                            .overlay(Circle().strokeBorder(Color.surface, lineWidth: 2))
+                    }
+                }
+                Text("\(Text(friendNames).fontWeight(.semibold))\(friendVerb)")
+                    .font(.geist(14, relativeTo: .subheadline))
+                    .foregroundStyle(Color.ink)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .bookCard(radius: 16)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 20)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// "Omar, Sana and 3 others", from the friends the API sends.
+    private var friendNames: String {
+        let names = viewModel.friendsOnBook.map(\.displayName)
+        switch names.count {
+        case 1: return names[0]
+        case 2: return "\(names[0]) and \(names[1])"
+        default:
+            let rest = names.count - 2
+            return "\(names[0]), \(names[1]) and \(rest) other\(rest == 1 ? "" : "s")"
+        }
+    }
+
+    private var friendVerb: String {
+        let one = viewModel.friendsOnBook.count == 1
+        if viewModel.friendsReadingCount > 0 { return one ? " is reading this" : " are reading this" }
+        return one ? " has this on a shelf" : " have this on a shelf"
+    }
+
+    @ViewBuilder
+    private var ratings: some View {
+        if let avg = viewModel.readerStats?.rating {
+            section("Ratings on Paperboxd") {
+                HStack(alignment: .center, spacing: 16) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(String(format: "%.1f", avg))
+                            .font(.geistMono(34, .semibold, relativeTo: .largeTitle))
+                            .tracking(-1.36)
+                        Text("/ 5").cw(.footnote).foregroundStyle(Color.muted)
+                    }
+                    if let shares = viewModel.ratingShares {
+                        VStack(spacing: 5) {
+                            ForEach(Array(shares.enumerated()), id: \.offset) { i, share in
+                                histogramRow(star: 5 - i, share: share)
+                            }
+                        }
+                    } else if let n = viewModel.readerStats?.ratingsCount {
+                        Text("\(n.formatted()) rating\(n == 1 ? "" : "s")").cw(.footnote).foregroundStyle(Color.muted)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func histogramRow(star: Int, share: Double) -> some View {
+        HStack(spacing: 10) {
+            Text("\(star)").frame(width: 18, alignment: .leading)
+            Capsule().fill(Color.surface3)
+                .frame(height: 6)
+                .overlay(alignment: .leading) {
+                    GeometryReader { g in Capsule().fill(Color.ink).frame(width: g.size.width * share) }
+                }
+            Text("\(Int((share * 100).rounded()))%").frame(width: 34, alignment: .trailing)
+        }
+        .font(.geistMono(12, .medium, relativeTo: .caption))
+        .foregroundStyle(Color.muted)
+    }
+
+    @ViewBuilder
+    private func about(_ book: Book) -> some View {
+        if let desc = book.description {
+            section("About this book") {
+                Text(desc)
+                    .font(.geist(15, relativeTo: .callout))
+                    .lineSpacing(5)
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(descriptionExpanded ? nil : 4)
+                if desc.count > 220 {
+                    Button(descriptionExpanded ? "Show less" : "Read more") {
+                        withAnimation(.cwOut(CW.d2)) { descriptionExpanded.toggle() }
+                    }
+                    .font(.geist(14, .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Color.ink)
+                    .underline()
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var liveLine: some View {
+        if let s = viewModel.readerStats, s.reading > 0 || s.tbr > 0 {
+            let parts = [s.reading > 0 ? "\(s.reading.formatted()) reading now" : nil,
+                         s.tbr > 0 ? "\(s.tbr.formatted()) want to read" : nil].compactMap { $0 }
+            HStack(spacing: 12) {
+                if s.reading > 0 { LiveDot() }
+                Text(parts.joined(separator: " · "))
+                    .font(.geistMono(13, relativeTo: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.ink)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .bookCard(radius: 16)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 20)
+        }
+    }
+
+    private var friendsSay: some View {
+        section("What friends say") {
+            if viewModel.friendReviews.isEmpty {
+                Text("No reviews from people you follow yet.").cw(.footnote).foregroundStyle(Color.muted)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.friendReviews.prefix(5).enumerated()), id: \.element.id) { idx, r in
+                        ReviewRow(name: r.displayName, avatarURL: r.avatarURL, rating: r.rating, text: r.review,
+                                  date: r.reviewedAt, divider: idx > 0)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var allReviews: some View {
+        let all = viewModel.reviews.filter { !($0.review ?? "").isEmpty || ($0.rating ?? 0) > 0 }
+        if !all.isEmpty {
+            section("All reviews") {
+                VStack(spacing: 0) {
+                    ForEach(Array((showAllReviews ? all : Array(all.prefix(3))).enumerated()), id: \.element.id) { idx, r in
+                        ReviewRow(name: r.username, avatarURL: r.avatarURL, rating: r.rating, text: r.review,
+                                  date: r.reviewedAt, divider: idx > 0, onReport: { reportReviewTarget = r })
+                    }
+                }
+                if all.count > 3 {
+                    Button(showAllReviews ? "Fewer reviews" : "All reviews · \(all.count)") {
+                        withAnimation(.cwOut(CW.d3)) { showAllReviews.toggle() }
+                    }
+                    .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func similarRail(eyebrow: String, title: String, width: CGFloat) -> some View {
+        if !viewModel.similarBooks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(eyebrow: eyebrow, title: title).padding(.horizontal, CW.gutter)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: CW.shelfGap) {
+                        ForEach(viewModel.similarBooks) { item in
+                            NavigationLink(value: item.id) {
+                                BookCoverView(url: item.coverURL, width: width, cornerRadius: 0, title: item.title)
+                                    .bookZoomSource(item.id)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.title)
+                        }
+                    }
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.vertical, 12)
+                }
+            }
+            .padding(.top, 24)
+        }
+    }
+
+    private func details(_ book: Book) -> some View {
+        let rows: [(String, String)] = [
+            book.volumeInfo.publisher.map { ("Publisher", $0) },
+            BookDates.published(book.volumeInfo.publishedDate).map { ("Published", $0) },
+            book.pageCount.map { ("Pages", "\($0)") },
+            readingTime(book).map { ("Time to read", $0) },
+        ].compactMap { $0 }
+        return Group {
+            if !rows.isEmpty {
+                section("Details") {
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+                        ForEach(rows.indices, id: \.self) { i in
+                            GridRow {
+                                Text(rows[i].0).foregroundStyle(Color.muted).frame(width: 110, alignment: .leading)
+                                Text(rows[i].1).foregroundStyle(Color.ink).monospacedDigit()
+                            }
+                        }
+                    }
+                    .font(.geist(14, relativeTo: .subheadline))
+                }
+            }
+        }
+    }
+
+    private func readingTime(_ book: Book) -> String? {
+        guard let pages = book.pageCount else { return nil }
+        let minutes = Int((Double(pages) / 40 * 60).rounded())
+        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+    }
+
+    /// `bp-sec`: a mono label over its content, 20 down from the last block.
+    private func section<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(label).cw(.label).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 20)
+    }
+
+    // MARK: - Skeleton (05)
+
+    private var skeleton: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(spacing: 10) {
+                    bone(132, 198, radius: CW.coverRadius)
+                    bone(200, 22).padding(.top, 8)
+                    bone(120, 14)
+                    bone(170, 12)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
+                .padding(.bottom, 22)
+                .background(Color.surface2.padding(.top, -600))
+
+                HStack(spacing: 4) {
+                    ForEach(0..<5, id: \.self) { _ in
+                        Circle().fill(Color.surface2).frame(width: 48, height: 48).pbShimmer().clipShape(Circle())
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.vertical, 14)
+                .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    bone(90, 11, on: Color.surface2)
+                    RoundedRectangle(cornerRadius: CW.innerRadius).fill(Color.surface2).frame(height: 64).pbShimmer()
+                        .clipShape(RoundedRectangle(cornerRadius: CW.innerRadius))
+                    bone(nil, 13, on: Color.surface2)
+                    bone(260, 13, on: Color.surface2)
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 20)
+            }
+        }
+        .scrollDisabled(true)
+        .accessibilityLabel("Loading book")
+    }
+
+    private func bone(_ w: CGFloat?, _ h: CGFloat, radius: CGFloat = 4, on fill: Color = Color.surface3) -> some View {
+        RoundedRectangle(cornerRadius: radius)
+            .fill(fill)
+            .frame(width: w, height: h)
+            .frame(maxWidth: w == nil ? .infinity : nil)
+            .pbShimmer()
+            .clipShape(RoundedRectangle(cornerRadius: radius))
     }
 }
 
 extension BookDetailViewModel.LibraryShelf: Hashable {}
 
-// MARK: - Rate panel (inline, animated)
+// MARK: - Pieces
 
-private struct RatePanel: View {
-    let isSubmitting: Bool
-    let canDelete: Bool
-    let onSubmit: (Int) -> Void
-    let onDelete: () -> Void
-    let onClose: () -> Void
-
-    @State private var pending: Int
-    @State private var starPulse: [Int]   // per-star pop trigger
-
-    private let line = BK.ink
-
-    init(initial: Int, isSubmitting: Bool, canDelete: Bool,
-         onSubmit: @escaping (Int) -> Void, onDelete: @escaping () -> Void, onClose: @escaping () -> Void) {
-        self.isSubmitting = isSubmitting
-        self.canDelete = canDelete
-        self.onSubmit = onSubmit
-        self.onDelete = onDelete
-        self.onClose = onClose
-        _pending = State(initialValue: initial)
-        _starPulse = State(initialValue: Array(repeating: 0, count: 6))
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Rectangle().fill(line).offset(x: 6, y: 6)
-
-            VStack(spacing: 0) {
-                Text("TAP TO SET YOUR RATING")
-                    .font(PB.mono(9, .medium)).tracking(2)
-                    .foregroundStyle(BK.muted)
-                    .padding(.top, 12).padding(.bottom, 8)
-
-                HStack(spacing: 8) {
-                    ForEach(1...5, id: \.self) { n in
-                        Button {
-                            pending = n
-                            starPulse[n] &+= 1
-                        } label: {
-                            Image(systemName: n <= pending ? "star.fill" : "star")
-                                .font(.system(size: 30))
-                                .foregroundStyle(n <= pending ? BK.accent : BK.muted.opacity(0.4))
-                                .popEffect(trigger: starPulse[n])
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.bottom, 10)
-
-                Text(pending > 0 ? "\(pending).0 / 5" : "—")
-                    .font(.system(size: 15, weight: .black))
-                    .foregroundStyle(BK.ink)
-                    .padding(.bottom, canDelete ? 8 : 12)
-
-                if canDelete {
-                    Button(action: onDelete) {
-                        Text("REMOVE RATING & REVIEW")
-                            .font(PB.mono(9, .semibold)).tracking(1.2)
-                            .foregroundStyle(BK.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isSubmitting)
-                    .padding(.bottom, 12)
-                }
-
-                Rectangle().fill(line).frame(height: 2)
-
-                HStack(spacing: 0) {
-                    Button { onSubmit(pending) } label: {
-                        Group {
-                            if isSubmitting {
-                                ProgressView().tint(BK.paper).scaleEffect(0.8)
-                            } else {
-                                Text("SUBMIT RATING")
-                                    .font(PB.mono(11, .semibold)).tracking(1.5)
-                                    .foregroundStyle(BK.paper)
-                            }
-                        }
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(pending > 0 ? BK.ink : BK.ink.opacity(0.4))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(pending == 0 || isSubmitting)
-
-                    Rectangle().fill(line).frame(width: 2)
-                    closeButton
-                }
-            }
-            .background(BK.paper2)
-            .overlay(Rectangle().strokeBorder(line, lineWidth: 2.5))
-        }
-        .padding(.trailing, 6).padding(.bottom, 6)
-    }
-
-    private var closeButton: some View {
-        Button(action: onClose) {
-            Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(BK.ink)
-                .frame(width: 50, height: 46)
-        }
-        .buttonStyle(.plain)
+extension View {
+    /// The Book page's paper cards (`bp-prog`, `bp-mine`, `bp-proof`): surface + hairline.
+    func bookCard(radius: CGFloat = 20) -> some View {
+        background(Color.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
     }
 }
 
-// MARK: - Review panel (inline, animated)
-
-private struct ReviewPanel: View {
-    let isSubmitting: Bool
-    let canDelete: Bool
-    let onPost: (String) -> Void
-    let onDelete: () -> Void
-    let onClose: () -> Void
-
-    @State private var text: String
-    @FocusState private var focused: Bool
-
-    private let line = BK.ink
-
-    init(initial: String, isSubmitting: Bool, canDelete: Bool,
-         onPost: @escaping (String) -> Void, onDelete: @escaping () -> Void, onClose: @escaping () -> Void) {
-        self.isSubmitting = isSubmitting
-        self.canDelete = canDelete
-        self.onPost = onPost
-        self.onDelete = onDelete
-        self.onClose = onClose
-        _text = State(initialValue: initial)
-    }
+/// Five stars, filled to the nearest half.
+struct StarRow: View {
+    let rating: Double
+    var size: CGFloat = 14
+    var on: Color = .ink
+    var off: Color = .surface3
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Rectangle().fill(line).offset(x: 6, y: 6)
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text("WRITE A REVIEW")
-                    .font(PB.mono(9, .medium)).tracking(2)
-                    .foregroundStyle(BK.muted)
-                    .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
-
-                ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text("What stayed with you? Half-formed thoughts welcome…")
-                            .font(PB.serifItalic(15))
-                            .foregroundStyle(BK.muted)
-                            .padding(.horizontal, 14).padding(.top, 8)
-                    }
-                    TextEditor(text: $text)
-                        .font(.system(size: 15, design: .serif))
-                        .foregroundStyle(BK.ink)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 84)
-                        .padding(.horizontal, 10)
-                        .focused($focused)
-                }
-
-                if canDelete {
-                    Rectangle().fill(line).frame(height: 2)
-                    Button(action: onDelete) {
-                        Text("REMOVE RATING & REVIEW")
-                            .font(PB.mono(9, .semibold)).tracking(1.2)
-                            .foregroundStyle(BK.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isSubmitting)
-                }
-
-                Rectangle().fill(line).frame(height: 2)
-
-                HStack(spacing: 0) {
-                    Button { onPost(text) } label: {
-                        Group {
-                            if isSubmitting {
-                                ProgressView().tint(BK.paper).scaleEffect(0.8)
-                            } else {
-                                Text("POST REVIEW")
-                                    .font(PB.mono(11, .semibold)).tracking(1.5)
-                                    .foregroundStyle(BK.paper)
-                            }
-                        }
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? BK.ink.opacity(0.4) : BK.ink)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
-
-                    Rectangle().fill(line).frame(width: 2)
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(BK.ink)
-                            .frame(width: 50, height: 46)
-                    }
-                    .buttonStyle(.plain)
-                }
+        HStack(spacing: size * 0.15) {
+            ForEach(1...5, id: \.self) { i in
+                let v = rating - Double(i - 1)
+                Image(systemName: v >= 0.75 ? "star.fill" : (v >= 0.25 ? "star.leadinghalf.filled" : "star.fill"))
+                    .font(.system(size: size))
+                    .foregroundStyle(v >= 0.25 ? on : off)
             }
-            .background(BK.paper2)
-            .overlay(Rectangle().strokeBorder(line, lineWidth: 2.5))
         }
-        .padding(.trailing, 6).padding(.bottom, 6)
-        .onAppear { focused = true }
+        .accessibilityHidden(true)
     }
 }
 
-// MARK: - Review row (All reviews)
-
-private struct BookReviewRow: View {
-    let review: BookReview
-    var onReport: () -> Void = {}
+/// `bp-rev`: avatar, name, stars, date, the words; a flag for others' reviews.
+private struct ReviewRow: View {
+    let name: String
+    let avatarURL: String?
+    let rating: Int?
+    let text: String?
+    let date: String?
+    var divider = false
+    var onReport: (() -> Void)? = nil
     @State private var expanded = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 11) {
-            AvatarView(url: review.avatarURL?.replacingOccurrences(of: "http://", with: "https://"), size: 34)
-
+        HStack(alignment: .top, spacing: 12) {
+            AvatarView(url: avatarURL?.replacingOccurrences(of: "http://", with: "https://"), size: 36, name: name)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(review.username)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(BK.ink)
-                    if let rating = review.rating, rating > 0 {
-                        Text(stars(rating))
-                            .font(.system(size: 11))
-                            .foregroundStyle(BK.accent)
+                HStack(spacing: 8) {
+                    Text(name).font(.geist(13, .semibold, relativeTo: .footnote)).foregroundStyle(Color.ink).lineLimit(1)
+                    if let rating, rating > 0 {
+                        StarRow(rating: Double(rating), size: 11)
                     }
-                    Spacer(minLength: 8)
-                    Text(relativeDate(review.reviewedAt))
-                        .font(PB.mono(9)).tracking(1)
-                        .foregroundStyle(BK.muted)
-                    Button(action: onReport) {
-                        Image(systemName: "flag")
-                            .font(.system(size: 11))
-                            .foregroundStyle(BK.muted.opacity(0.6))
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let text = review.review, !text.isEmpty {
-                    Text(text)
-                        .font(.system(size: 13.5, design: .serif))
-                        .foregroundStyle(BK.ink.opacity(0.88))
-                        .lineSpacing(3)
-                        .lineLimit(expanded ? nil : 3)
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                    if let d = BookDates.short(date) { Text(d).cw(.footnote).foregroundStyle(Color.muted) }
+                    Spacer(minLength: 0)
+                    if let onReport {
+                        Button(action: onReport) {
+                            Image(systemName: "flag").font(.system(size: 12)).foregroundStyle(Color.muted)
+                                .frame(width: 32, height: 32)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Report review")
+                    }
+                }
+                if let text, !text.isEmpty {
+                    Text(text)
+                        .font(.geist(14, relativeTo: .subheadline))
+                        .lineSpacing(6)
+                        .foregroundStyle(Color.ink2)
+                        .lineLimit(expanded ? nil : 4)
+                        .onTapGesture { withAnimation(.cwOut(CW.d2)) { expanded.toggle() } }
                 }
             }
         }
         .padding(.vertical, 14)
+        .overlay(alignment: .top) { if divider { Rectangle().fill(Color.line).frame(height: 1) } }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(rating.map { "\($0) of 5 stars" } ?? "")
+    }
+}
+
+/// Server dates as the boards print them.
+enum BookDates {
+    static func parse(_ s: String?) -> Date? {
+        guard let s, !s.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: s) { return d }
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: s) { return d }
+        let day = DateFormatter()
+        day.dateFormat = "yyyy-MM-dd"
+        return day.date(from: String(s.prefix(10)))
     }
 
-    private func stars(_ rating: Int) -> String {
-        let n = max(0, min(rating, 5))
-        return String(repeating: "★", count: n) + String(repeating: "☆", count: 5 - n)
+    /// "21 Nov".
+    static func short(_ s: String?) -> String? {
+        parse(s).map { $0.formatted(.dateTime.day().month(.abbreviated)) }
     }
 
-    private func relativeDate(_ s: String?) -> String {
-        guard let s else { return "" }
-        let df = ISO8601DateFormatter()
-        df.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = df.date(from: s) ?? {
-            df.formatOptions = [.withInternetDateTime]
-            return df.date(from: s)
-        }()
-        guard let d = date else { return "" }
-        let out = DateFormatter()
-        out.dateFormat = "MMM d"
-        return out.string(from: d).uppercased()
+    /// "2 March 2021" for a full date, the year alone otherwise.
+    static func published(_ s: String?) -> String? {
+        guard let s, s.count >= 4 else { return nil }
+        if s.count >= 10, let d = parse(s) { return d.formatted(.dateTime.day().month(.wide).year()) }
+        return String(s.prefix(4))
     }
 }

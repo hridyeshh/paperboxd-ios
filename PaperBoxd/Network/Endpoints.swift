@@ -127,6 +127,8 @@ enum Endpoints {
     static func userStreak(username: String) -> String { "/api/v1/users/\(username)/streak" }
     static func userLists(username: String) -> String { "/api/v1/users/\(username)/lists" }
     static func listDetail(username: String, listId: String) -> String { "/api/v1/users/\(username)/lists/\(listId)" }
+    static func listBooks(username: String, listId: String) -> String { "/api/v1/users/\(username)/lists/\(listId)/books" }
+    static func listBook(username: String, listId: String, bookId: String) -> String { "/api/v1/users/\(username)/lists/\(listId)/books/\(bookId)" }
     static func userThoughts(username: String) -> String { "/api/v1/users/\(username)/thoughts" }
     static func userReading(username: String) -> String { "/api/v1/users/\(username)/reading" }
     static func readingToday(username: String) -> String { "/api/v1/users/\(username)/reading/today" }

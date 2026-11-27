@@ -8,6 +8,35 @@ enum SearchType: String, CaseIterable {
     case readers = "Readers"
 }
 
+/// Explore's idle shelves: the web's chip keys that the app already has data
+/// for. Discover is the random wall, paged without end.
+enum ExploreShelf: String, CaseIterable {
+    case forYou, trending, rising, mostTBR, hiddenGems, discover
+
+    var label: String {
+        switch self {
+        case .forYou: "For you"
+        case .trending: "Trending"
+        case .rising: "Rising"
+        case .mostTBR: "Most added to TBR"
+        case .hiddenGems: "Hidden gems"
+        case .discover: "Discover"
+        }
+    }
+
+    /// The web's blurb (`components/ui/home/shelves.ts`); For you uses the board's line.
+    var title: String {
+        switch self {
+        case .forYou: "Picked from your reading."
+        case .trending: "Most shelved across Paperboxd in the last 7 days."
+        case .rising: "Picking up speed faster than they were last week."
+        case .mostTBR: "What readers are planning to get to."
+        case .hiddenGems: "Loved by the few readers who have found them."
+        case .discover: "New arrivals and reader favourites."
+        }
+    }
+}
+
 @MainActor
 final class SearchViewModel: ObservableObject {
     @Published var query = ""
@@ -26,12 +55,17 @@ final class SearchViewModel: ObservableObject {
     private var wallPage = 1
     private var wallHasMore = true
 
-    @Published var suggestedReaders: [UserProfile] = []
-    private var suggestedReadersLoaded = false
-
-    // "Picked for you" rail above the wall — same payload the home feed uses.
+    // "For you" shelf — same payload the home feed uses.
     @Published var recommendations: [RecommendationItem] = []
     private var recommendationsLoaded = false
+
+    /// Trending, Rising, Most added to TBR and Hidden gems, from /community.
+    @Published var community: [ExploreShelf: [RecommendationItem]] = [:]
+    private var communityLoaded = false
+    /// Nil until the first shelf with books is known.
+    @Published var shelf: ExploreShelf?
+    /// Usernames with a follow request in flight.
+    @Published var following: Set<String> = []
 
     @Published var recentSearches: [String] = []
     private let historyKey = "pb_search_history"
@@ -61,35 +95,73 @@ final class SearchViewModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: historyKey)
     }
 
-    var currentResults: [Book] {
-        switch searchType {
-        case .books: return books
-        case .readers: return []
-        }
+    /// Results show from three letters (or after Return); shorter is idle.
+    var showsResults: Bool { submitted || trimmedQuery.count >= 3 }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Return was pressed for the current text.
+    @Published private(set) var submitted = false
+
+    /// Recent searches that continue what's typed, from two letters.
+    var suggestions: [String] {
+        let q = trimmedQuery.lowercased()
+        guard q.count >= 2 else { return [] }
+        return recentSearches.filter { $0.lowercased().hasPrefix(q) && $0.lowercased() != q }
     }
 
     func onQueryChanged() {
         searchTask?.cancel()
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty {
+        submitted = false
+        let q = trimmedQuery
+        guard q.count >= 3 else {
             books = []; users = []; errorMessage = nil; isSearching = false
             return
         }
-        // Spinner from the first keystroke, so the debounce window doesn't flash
+        // Skeleton from the first keystroke, so the debounce window doesn't flash
         // "Nothing found" before the request has even been sent.
         isSearching = true
         searchTask = Task {
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             await search(query: q)
+        }
+    }
+
+    /// Return runs the search whatever its length.
+    func submit() {
+        let q = trimmedQuery
+        guard !q.isEmpty else { return }
+        searchTask?.cancel()
+        submitted = true
+        isSearching = true
+        searchTask = Task { await search(query: q) }
+    }
+
+    func toggleFollow(_ user: UserProfile) async {
+        guard !following.contains(user.username) else { return }
+        following.insert(user.username)
+        defer { following.remove(user.username) }
+        let on = (user.isFollowing ?? false) || (user.hasRequested ?? false)
+        do {
+            let resp: FollowResponse = try await APIClient.shared.request(
+                path: Endpoints.follow(username: user.username),
+                method: on ? .delete : .post,
+                requiresAuth: true
+            )
+            if let i = users.firstIndex(where: { $0.id == user.id }) {
+                users[i].isFollowing = resp.isFollowing
+                users[i].hasRequested = resp.hasRequested ?? false
+            }
+        } catch {
+            toastMessage = (error as? APIError)?.errorDescription ?? "Couldn't follow — try again"
         }
     }
 
     func onTypeChanged() {
         searchTask?.cancel()
         books = []; users = []; errorMessage = nil
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        let q = trimmedQuery
+        guard showsResults, !q.isEmpty else { return }
+        isSearching = true
         searchTask = Task {
             guard !Task.isCancelled else { return }
             await search(query: q)
@@ -125,9 +197,9 @@ final class SearchViewModel: ObservableObject {
                 requiresAuth: true
             )
             addedIDs.insert(book.id)
-            withAnimation { toastMessage = "Added to your TBR" }
+            toastMessage = "Added to your TBR"
         } catch {
-            withAnimation { toastMessage = (error as? APIError)?.errorDescription ?? "Couldn't add — try again" }
+            toastMessage = (error as? APIError)?.errorDescription ?? "Couldn't add — try again"
         }
     }
 
@@ -199,26 +271,43 @@ final class SearchViewModel: ObservableObject {
         return resp?.items ?? []
     }
 
-    func loadRecommendationsIfNeeded() async {
-        guard !recommendationsLoaded else { return }
+    /// The idle shelves, once per session: recommendations and /community,
+    /// both endpoints Home already uses. Picks the first shelf with books.
+    func loadShelvesIfNeeded() async {
+        guard !recommendationsLoaded || !communityLoaded else { return }
         recommendationsLoaded = true
-        let resp: HomeRecommendationsResponse? = try? await APIClient.shared.request(
-            path: Endpoints.recommendationsHome,
-            method: .get,
-            requiresAuth: true
+        communityLoaded = true
+        async let recs: HomeRecommendationsResponse? = try? await APIClient.shared.request(
+            path: Endpoints.recommendationsHome, method: .get, requiresAuth: true
         )
-        recommendations = resp?.recommendations ?? []
+        async let comm: CommunityResponse? = try? await APIClient.shared.request(
+            path: Endpoints.community, method: .get, requiresAuth: false
+        )
+        recommendations = await recs?.recommendations ?? []
+        if let c = await comm {
+            func items(_ entries: [CommunityShelfBook]) -> [RecommendationItem] { entries.map { Self.item($0.book) } }
+            community = [.trending: c.trendingBooks.map(Self.item), .rising: items(c.rising),
+                         .mostTBR: items(c.mostTBR), .hiddenGems: items(c.hiddenGems)]
+        }
+        if shelf == nil { shelf = availableShelves.first }
     }
 
-    func loadSuggestedReaders() async {
-        guard !suggestedReadersLoaded else { return }
-        suggestedReadersLoaded = true
-        let resp: UserListResponse? = try? await APIClient.shared.request(
-            path: Endpoints.searchUsers + "?query=reader&page_size=8",
-            method: .get,
-            requiresAuth: true
-        )
-        suggestedReaders = resp?.users ?? []
+    /// Chips for shelves that have books; Discover always.
+    var availableShelves: [ExploreShelf] {
+        ExploreShelf.allCases.filter { $0 == .discover || !items(for: $0).isEmpty }
+    }
+
+    func items(for shelf: ExploreShelf) -> [RecommendationItem] {
+        switch shelf {
+        case .forYou: recommendations
+        case .discover: wallBooks.map(Self.item)
+        default: community[shelf] ?? []
+        }
+    }
+
+    static func item(_ b: Book) -> RecommendationItem {
+        RecommendationItem(id: b.id, title: b.title, authors: b.authors, coverURL: b.coverURL,
+                           categories: b.categories, similarityScore: nil, reason: nil, reasonType: nil)
     }
 }
 

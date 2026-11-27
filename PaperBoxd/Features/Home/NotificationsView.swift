@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Friend-activity feed shown from the home bell. Mirrors the web ActivityPopover:
-/// recent activity from people the user follows, tap-through to the book.
+/// Updates, from the Home bell (AppHome 06): a large sheet with follow
+/// requests first (answered in place), then friends' activity with the book
+/// on the right. A Fusion row opens the Fusion story.
 struct NotificationsView: View {
     let activities: [FriendActivity]
     let user: User
@@ -21,76 +22,77 @@ struct NotificationsView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ZStack {
-                Color("Background").ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text(title).cw(.title3).foregroundStyle(Color.ink).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done") { dismiss() }.buttonStyle(CWButtonStyle(kind: .soft, size: .sm))
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 16)
+                .padding(.bottom, 6)
+
                 if visibleActivities.isEmpty && followRequests.isEmpty {
-                    emptyState
+                    Spacer()
+                    CalmState(.empty(title: "No updates yet", message: "Follow people to see their reading activity here."))
+                    Spacer()
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             // Requests sit above the feed: they need an answer,
                             // the rest is only news.
                             if !followRequests.isEmpty {
-                                HStack {
-                                    Text("Follow requests")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                }
-                                ForEach(followRequests) { request in
-                                    requestRow(request)
+                                label("Follow requests").padding(.top, 10)
+                                ForEach(followRequests) { requestRow($0) }
+                                if !visibleActivities.isEmpty {
+                                    Rectangle().fill(Color.line).frame(height: 1).padding(.leading, CW.gutter)
                                 }
                             }
-
-                            ForEach(visibleActivities) { activity in
-                                row(activity)
+                            if !visibleActivities.isEmpty {
+                                label("Activity").padding(.top, 14)
+                                ForEach(visibleActivities) { row($0) }
                             }
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 14)
                         .padding(.bottom, 24)
                     }
                 }
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(Color("Accent"))
-                }
-            }
+            .background(Color.surface)
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { bookId in
                 BookDetailView(bookId: bookId, user: user)
             }
             .navigationDestination(for: AuthorNav.self) { AuthorDetailView(nav: $0) }
         }
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
     }
 
-    @ViewBuilder
+    private func label(_ text: String) -> some View {
+        Text(text).cw(.label).foregroundStyle(Color.muted).padding(.horizontal, CW.gutter).padding(.bottom, 2)
+    }
+
     private func requestRow(_ request: FollowRequestUser) -> some View {
-        HStack(spacing: 11) {
-            VStack(alignment: .leading, spacing: 6) {
-                (Text("@\(request.username) ").font(.subheadline.weight(.semibold))
-                    + Text("wants to follow you").font(.subheadline).foregroundColor(.secondary))
+        HStack(alignment: .top, spacing: 14) {
+            AvatarView(url: request.avatarURL, size: 40, name: request.name.isEmpty ? request.username : request.name)
+            VStack(alignment: .leading, spacing: 8) {
+                (Text("@\(request.username)").foregroundColor(.ink).fontWeight(.semibold)
+                 + Text(" wants to follow you").foregroundColor(.muted))
+                    .font(.geist(13, relativeTo: .footnote))
                 HStack(spacing: 8) {
                     Button("Confirm") { onRespondToRequest(request.username, true) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(CWButtonStyle(kind: .ink, size: .sm))
                     Button("Decline") { onRespondToRequest(request.username, false) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(13)
-        .background(Color("Surface"), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 10)
     }
 
-    @ViewBuilder
     private func row(_ a: FriendActivity) -> some View {
         Button {
             if a.activityType == "fusion_joined", let id = a.metadata?.fusionID {
@@ -104,65 +106,36 @@ struct NotificationsView: View {
                 path.append(bookId)
             }
         } label: {
-            HStack(alignment: .top, spacing: 11) {
-                AvatarView(url: a.avatarURL, size: 38)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    (
-                        Text("@\(a.username) ").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color("TextPrimary"))
-                        + Text(a.verbPhrase).font(.system(size: 13)).foregroundStyle(Color("TextSecondary"))
-                        + Text(a.objectTitle.map { " \($0)" } ?? "").font(.system(size: 13, weight: .medium)).foregroundStyle(Color("TextPrimary"))
-                    )
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-
-                    Text(a.relativeTime.uppercased())
-                        .font(PB.mono(10))
-                        .tracking(0.8)
-                        .foregroundStyle(Color("TextSecondary"))
+            HStack(alignment: .top, spacing: 14) {
+                AvatarView(url: a.avatarURL, size: 40, name: a.name.isEmpty ? a.username : a.name)
+                VStack(alignment: .leading, spacing: 2) {
+                    (Text(a.displayName).foregroundColor(.ink).fontWeight(.semibold)
+                     + Text(" \(a.verbPhrase)").foregroundColor(.muted)
+                     + Text(a.objectTitle.map { " \($0)" } ?? "").foregroundColor(.muted))
+                        .font(.geist(13, relativeTo: .footnote))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(3)
+                    Text(a.relativeTime)
+                        .font(.geistMono(12, relativeTo: .caption))
+                        .foregroundStyle(Color.muted)
                 }
-
-                Spacer(minLength: 6)
-
-                Circle()
-                    .fill(Color("Accent"))
-                    .frame(width: 7, height: 7)
-                    .padding(.top, 5)
+                Spacer(minLength: 8)
+                if a.activityType == "fusion_joined" {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.onInk)
+                        .frame(width: 30, height: 22)
+                        .background(Color.ink, in: Capsule())
+                        .padding(.top, 6)
+                } else if a.bookID != nil {
+                    BookCoverView(url: a.bookCover, width: 36, cornerRadius: 3, title: a.objectTitle ?? "")
+                }
             }
-            .padding(13)
-            // Moderate brutalism: card surface, thin ink border, small hard
-            // offset shadow (not the heavy 5–6px the design mockup uses).
-            .background(Color("Surface"))
-            .overlay(
-                RoundedRectangle(cornerRadius: 3)
-                    .strokeBorder(Color("TextPrimary"), lineWidth: 1.5)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color("TextPrimary"))
-                    .offset(x: 3, y: 3)
-            )
-            .padding(.trailing, 3)
-            .padding(.bottom, 3)
+            .padding(.horizontal, CW.gutter)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(a.bookID == nil && a.metadata?.fusionID == nil)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "bell.slash")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Color("TextSecondary").opacity(0.6))
-            Text("No updates yet")
-                .font(PB.serif(17))
-                .foregroundStyle(Color("TextPrimary"))
-            Text("Follow people to see their reading activity here.")
-                .font(.system(size: 13))
-                .foregroundStyle(Color("TextSecondary"))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
-        }
     }
 }

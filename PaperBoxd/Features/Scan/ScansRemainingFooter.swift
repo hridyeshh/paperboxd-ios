@@ -8,10 +8,9 @@ struct ScansRemainingFooter: View {
 
     var body: some View {
         Text(footerText)
-            .font(.footnote)
-            .foregroundColor(.secondary)
+            .cw(.label)
+            .foregroundStyle(Color.muted)
             .multilineTextAlignment(.center)
-            .padding(.vertical, 12)
     }
 
     private var footerText: String {

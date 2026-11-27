@@ -1,94 +1,66 @@
 import SwiftUI
 
-/// One-time-code sign-in on the paper ground.
+/// One-time code (AppAuth 07): six mono boxes over a hidden one-time-code
+/// field, so paste and autofill fill all six and the sixth digit signs in.
 struct OTPView: View {
     @ObservedObject var viewModel: AuthViewModel
     @FocusState private var fieldFocused: Bool
-    @State private var appear = false
     @State private var errorTrigger = 0
 
     private let length = 6
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PaperBackHeader(title: "Sign in") { viewModel.switchTo(.login) }
-                .padding(.bottom, 22)
-            header
-            otpBoxes.padding(.top, 28)
-                .reveal(appear, delay: 0.15)
-            errorRow
-            resendRow.padding(.top, 20)
-                .reveal(appear, delay: 0.2)
-            backLink.padding(.top, 14)
-                .reveal(appear, delay: 0.24)
-        }
-        .padding(.horizontal, 28)
-        .padding(.top, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(BK.paper)
-        .shake(trigger: errorTrigger)
-        .onAppear {
-            fieldFocused = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { appear = true }
-        }
-        .onChange(of: viewModel.errorMessage) { _, newValue in
-            guard newValue != nil else { return }
-            errorTrigger += 1
-        }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Enter your code.")
-                .font(.system(size: 28, weight: .bold, design: .serif))
-                .foregroundStyle(BK.ink)
-                .reveal(appear, delay: 0)
-            Group {
-                Text("Sent to ").foregroundStyle(BK.muted)
-                + Text(viewModel.otpEmail).foregroundStyle(BK.ink)
+        AuthPage(title: "Enter your code.",
+                 subtitle: Text("Sent to ") + Text(viewModel.otpEmail).foregroundStyle(Color.ink)) {
+            VStack(alignment: .leading, spacing: 7) {
+                boxes
+                if let msg = viewModel.errorMessage {
+                    Text(msg).font(.geist(13, relativeTo: .footnote)).foregroundStyle(Color.danger)
+                }
             }
-            .font(.system(size: 13.5))
-            .reveal(appear, delay: 0.05)
+            resendRow
+            Button("Sign in") {
+                viewModel.errorMessage = nil
+                Task { await viewModel.verifyOTP() }
+            }
+            .buttonStyle(CWButtonStyle(fullWidth: true, loading: viewModel.isLoading))
+            .disabled(viewModel.otpCode.count < length || viewModel.isLoading)
+            CWLinkButton("Use a different email") { viewModel.switchTo(.login) }
+                .frame(maxWidth: .infinity)
         }
+        .onAppear { fieldFocused = true }
+        .onChange(of: viewModel.errorMessage) { _, new in if new != nil { errorTrigger += 1 } }
+        .sensoryFeedback(.warning, trigger: errorTrigger)
     }
 
-    private var otpBoxes: some View {
+    private var boxes: some View {
         ZStack {
-            TextField("", text: $viewModel.otpCode)
+            TextField("Six digit code", text: $viewModel.otpCode)
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .focused($fieldFocused)
                 .opacity(0.001)
-                .frame(height: 0)
+                .frame(height: 1)
                 .onChange(of: viewModel.otpCode) { _, newValue in
                     let digits = String(newValue.filter(\.isNumber).prefix(length))
                     if digits != newValue { viewModel.otpCode = digits }
-                    if digits.count == length { Task { await viewModel.verifyOTP() } }
+                    if digits.count == length {
+                        viewModel.errorMessage = nil
+                        Task { await viewModel.verifyOTP() }
+                    }
                 }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ForEach(0..<length, id: \.self) { idx in
-                    PaperOTPBox(
-                        digit: digit(at: idx),
-                        isActive: viewModel.otpCode.count == idx && fieldFocused
-                    )
+                    OTPBox(digit: digit(at: idx),
+                           isActive: fieldFocused && viewModel.otpCode.count == idx,
+                           isError: viewModel.errorMessage != nil)
                 }
             }
+            .shake(trigger: errorTrigger)
             .contentShape(Rectangle())
             .onTapGesture { fieldFocused = true }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder
-    private var errorRow: some View {
-        if let msg = viewModel.errorMessage {
-            Text(msg)
-                .font(.footnote)
-                .foregroundStyle(BK.crimson)
-                .padding(.top, 12)
+            .accessibilityHidden(true) // the hidden field carries the code for VoiceOver
         }
     }
 
@@ -97,39 +69,30 @@ struct OTPView: View {
         HStack {
             if viewModel.otpCountdown > 0 {
                 Text("Expires in \(formatCountdown(viewModel.otpCountdown))")
-                    .font(.footnote)
-                    .foregroundStyle(BK.muted)
+                    .font(.geist(13, relativeTo: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.muted)
                 Spacer()
                 Text("Resend")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(BK.muted.opacity(0.6))
+                    .font(.geist(14, .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Color.muted)
             } else {
                 Text("Code expired")
-                    .font(.footnote)
-                    .foregroundStyle(BK.crimson)
+                    .font(.geist(13, relativeTo: .footnote))
+                    .foregroundStyle(Color.ink)
                 Spacer()
                 Button("Resend code") {
+                    viewModel.errorMessage = nil
                     Task { await viewModel.sendOTP() }
                 }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(BK.ink)
+                .font(.geist(14, .semibold, relativeTo: .subheadline))
+                .underline(color: Color.line2)
+                .foregroundStyle(Color.ink)
+                .frame(minHeight: 44)
             }
         }
+        .frame(minHeight: 44)
     }
-
-    private var backLink: some View {
-        Button {
-            viewModel.switchTo(.login)
-        } label: {
-            Text("Use a different email")
-                .font(.system(size: 13))
-                .foregroundStyle(BK.muted)
-                .underline(color: BK.muted.opacity(0.5))
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    // MARK: - Helpers
 
     private func digit(at idx: Int) -> String {
         let arr = Array(viewModel.otpCode)
@@ -138,5 +101,45 @@ struct OTPView: View {
 
     private func formatCountdown(_ s: Int) -> String {
         String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// One box: 60 tall, radius 12, Geist Mono 22/600; the active one takes the
+/// ink ring and a blinking caret.
+private struct OTPBox: View {
+    let digit: String
+    let isActive: Bool
+    let isError: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous) }
+
+    var body: some View {
+        ZStack {
+            if digit.isEmpty {
+                if isActive { caret }
+            } else {
+                Text(digit)
+                    .font(.geistMono(22, .semibold, relativeTo: .title2))
+                    .foregroundStyle(Color.ink)
+                    .contentTransition(.numericText())
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 60)
+        .background(Color.surface, in: shape)
+        .overlay {
+            shape.strokeBorder(isError ? Color.danger : isActive ? Color.ink : Color.line2,
+                               lineWidth: isError || isActive ? 1.5 : 1)
+        }
+        .animation(.cwOut(CW.d1), value: isActive)
+        .animation(.cwOut(CW.d1), value: digit)
+    }
+
+    /// 2 × 26 ink, 1 s steps; still under reduced motion.
+    private var caret: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { timeline in
+            let on = reduceMotion || Int(timeline.date.timeIntervalSinceReferenceDate / 0.5) % 2 == 0
+            Rectangle().fill(Color.ink).frame(width: 2, height: 26).opacity(on ? 1 : 0)
+        }
     }
 }

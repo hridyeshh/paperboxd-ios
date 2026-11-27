@@ -1,30 +1,67 @@
 import SwiftUI
 
-/// Book preview shown when a "Between covers." card is tapped.
+/// What a friend did with a book (AppHome 07): a medium sheet with the cover
+/// lifted, Open book and Message.
 ///
 /// The activity payload carries only the book's id and title (see
 /// `FriendActivity`), so the cover, author line and rating are fetched on open.
 /// The title already in the activity fills the gap while that request is in
-/// flight, which keeps the popup useful even if the fetch fails.
-///
-/// Brutalist plate + hard offset shadow, matching the card it opens from.
+/// flight, which keeps the sheet useful even if the fetch fails.
 struct FriendActivityPopup: View {
     let activity: FriendActivity
     var onOpenBook: (String) -> Void
-    var onDismiss: () -> Void
+    var onMessage: () -> Void
 
     @State private var book: Book?
     @State private var isLoading = true
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.4)
-                .ignoresSafeArea()
-                .onTapGesture(perform: onDismiss)
+        ScrollView {
+            VStack(spacing: 8) {
+                Text("Between covers.").cw(.label).foregroundStyle(Color.muted)
+                HStack(spacing: 8) {
+                    AvatarView(url: activity.avatarURL, size: 28, name: activity.name.isEmpty ? activity.username : activity.name)
+                    (Text(activity.displayName).fontWeight(.semibold) + Text(" \(activity.verbPhrase)"))
+                        .cw(.callout)
+                        .foregroundStyle(Color.ink)
+                }
+                .padding(.top, 6)
 
-            card
-                .padding(.horizontal, 34)
+                BookCoverView(url: book?.coverURL ?? activity.bookCover, width: 132, cornerRadius: 3,
+                              title: book?.title ?? activity.objectTitle ?? "", author: book?.authorLine, lifted: true)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+
+                Text(book?.title ?? activity.objectTitle ?? "This book")
+                    .cw(.title2)
+                    .foregroundStyle(Color.ink)
+                if let byline {
+                    Text(byline).cw(.callout).foregroundStyle(Color.muted)
+                } else if isLoading {
+                    Capsule().fill(Color.surface2).frame(width: 140, height: 12).pbShimmer().clipShape(Capsule())
+                }
+
+                VStack(spacing: 8) {
+                    if let id = activity.bookID {
+                        Button { onOpenBook(id) } label: {
+                            HStack(spacing: 6) { Text("Open book"); Image(systemName: "arrow.right") }
+                        }
+                        .buttonStyle(CWButtonStyle(kind: .ink, size: .lg, fullWidth: true))
+                    }
+                    Button("Message \(activity.displayName)", action: onMessage)
+                        .buttonStyle(CWButtonStyle(kind: .line, size: .lg, fullWidth: true))
+                }
+                .padding(.top, 14)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
+            .padding(.bottom, 16)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
         .task {
             guard let id = activity.bookID else { isLoading = false; return }
             book = try? await APIClient.shared.request(
@@ -36,89 +73,10 @@ struct FriendActivityPopup: View {
         }
     }
 
-    private var card: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .top, spacing: 13) {
-                BookCoverView(url: book?.coverURL, width: 72, cornerRadius: 0)
-                    .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(book?.title ?? activity.objectTitle ?? "This book")
-                        .font(PB.serif(17))
-                        .foregroundStyle(BK.ink)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let authors = book?.authorLine, !authors.isEmpty {
-                        Text(authors)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(BK.muted)
-                            .lineLimit(2)
-                    } else if isLoading {
-                        Rectangle()
-                            .fill(BK.paper2)
-                            .frame(width: 92, height: 11)
-                    }
-
-                    if let rating = book?.averageRating {
-                        HStack(spacing: 4) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 10))
-                            Text(String(format: "%.1f", rating))
-                                .font(PB.mono(11, .medium))
-                        }
-                        .foregroundStyle(BK.ink)
-                        .padding(.top, 1)
-                    }
-                }
-
-                Spacer(minLength: 0)
-            }
-
-            Rectangle().fill(BK.ink.opacity(0.16)).frame(height: 1)
-
-            HStack(spacing: 9) {
-                ZStack {
-                    if let urlStr = activity.avatarURL, let url = URL(string: urlStr) {
-                        AsyncImage(url: url) { img in
-                            img.resizable().scaledToFill()
-                        } placeholder: {
-                            PB.avatarGradient
-                        }
-                    } else {
-                        PB.avatarGradient
-                    }
-                }
-                .frame(width: 22, height: 22)
-                .clipShape(Rectangle())
-                .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 1))
-
-                Text("\(activity.displayName) \(activity.verbPhrase)")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(BK.muted)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Text(activity.relativeTime.uppercased())
-                    .font(PB.mono(9.5))
-                    .tracking(0.8)
-                    .foregroundStyle(BK.muted)
-            }
-
-            if let bookID = activity.bookID {
-                Button { onOpenBook(bookID) } label: {
-                    Text("OPEN BOOK  →")
-                        .font(PB.mono(12, .medium))
-                        .tracking(1.2)
-                        .foregroundStyle(BK.paper)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(BrutalButtonStyle(fill: BK.ink, borderWidth: 2, offset: 4))
-                .padding(.top, 2)
-            }
-        }
-        .padding(16)
-        .brutalPlate(fill: BK.card)
+    /// "Andy Weir · ★ 4.5 avg"
+    private var byline: String? {
+        let parts = [book?.authorLine, book?.averageRating.map { String(format: "★ %.1f avg", $0) }]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

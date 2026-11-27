@@ -22,6 +22,12 @@ final class HomeViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var hasNewActivities = false
     @Published var followRequests: [FollowRequestUser] = []
+    /// Streak, level and XP for the chips under the greeting.
+    @Published var stats: LeaderboardEntry?
+    /// Bookshelf + TBR. Zero is the new-reader state; nil (unknown) never is.
+    @Published var shelfSize: Int?
+    /// Books given a verdict other than "Love it", gone from every rail.
+    @Published private(set) var hidden: Set<String> = []
 
     let user: User
 
@@ -38,7 +44,15 @@ final class HomeViewModel: ObservableObject {
     private var usedIDs: Set<String> { Set(feedModules.flatMap { $0.books.map(\.id) }) }
     private func unused(_ items: [RecommendationItem]) -> [RecommendationItem] {
         let used = usedIDs
-        return items.filter { !used.contains($0.id) }
+        return items.filter { !used.contains($0.id) && !hidden.contains($0.id) }
+    }
+
+    /// Server modules minus hidden books; a module emptied by verdicts goes.
+    var visibleModules: [FeedModule] {
+        feedModules.compactMap { m in
+            let books = m.books.filter { !hidden.contains($0.id) }
+            return books.isEmpty ? nil : FeedModule(kind: m.kind, title: m.title, subtitle: m.subtitle, books: books)
+        }
     }
 
     var pickedForYou: [RecommendationItem] { Array(unused(recommendations).prefix(6)) }
@@ -69,8 +83,9 @@ final class HomeViewModel: ObservableObject {
                            similarityScore: nil, reason: nil, reasonType: nil)
     }
 
-    func load() async {
-        isLoading = true
+    /// `skeleton` is false for pull-to-refresh, which keeps the feed on screen.
+    func load(skeleton: Bool = true) async {
+        if skeleton { isLoading = true }
         errorMessage = nil
         async let recsTask: HomeRecommendationsResponse = APIClient.shared.request(
             path: Endpoints.recommendationsHome,
@@ -85,6 +100,10 @@ final class HomeViewModel: ObservableObject {
         // Pending follow requests belong in the bell beside the feed — they are
         // the only thing there that needs an answer.
         async let followRequestsTask: [FollowRequestUser] = fetchFollowRequests()
+        async let statsTask: LeaderboardEntry? = try? await APIClient.shared.request(
+            path: Endpoints.myLeaderboardStats, method: .get, requiresAuth: true
+        )
+        async let shelfTask: Int? = JazyTaste.shelfSize(username: user.username)
 
         do {
             let resp = try await recsTask
@@ -109,6 +128,8 @@ final class HomeViewModel: ObservableObject {
             nowCards = community.now
         }
         followRequests = await followRequestsTask
+        stats = await statsTask
+        shelfSize = await shelfTask
         recomputeUnread()
         isLoading = false
     }
@@ -211,7 +232,7 @@ final class HomeViewModel: ObservableObject {
         return (resp?.activities ?? []).filter { $0.userID != user.id }
     }
 
-    func refresh() async { await load() }
+    func refresh() async { await load(skeleton: false) }
 
     /// The five verdicts a reader can give a card without opening it. Mirrors
     /// service.Verdict* on the backend.
@@ -231,9 +252,9 @@ final class HomeViewModel: ObservableObject {
             switch self {
             case .loved: return "heart"
             case .maybe: return "clock"
-            case .notForMe: return "hand.thumbsdown"
+            case .notForMe: return "xmark"
             case .alreadyRead: return "checkmark"
-            case .notNow: return "xmark"
+            case .notNow: return "moon"
             }
         }
     }
@@ -252,7 +273,7 @@ final class HomeViewModel: ObservableObject {
             }
         }
         if verdict != .loved {
-            recommendations.removeAll { $0.id == item.id }
+            hidden.insert(item.id)
         }
         let body = Body(bookId: item.id, verdict: verdict.rawValue, reasonType: item.reasonType)
         Task.detached {

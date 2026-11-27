@@ -1,30 +1,36 @@
 import SwiftUI
 
+/// AppProfile 01–10: you, or another reader. Native bar (the name moves into
+/// it on scroll), the header, Top 4, reading now, the heatmap, Wrapped and
+/// Fusions (own), then four segmented tabs that pin under the bar.
 struct ProfileView: View {
     @StateObject private var vm: ProfileViewModel
-    @State private var showFollowers = false
-    @State private var showFollowing = false
-    @State private var followPath = NavigationPath()
-    @State private var shareItem: ShareItem?
+    @StateObject private var fusions = FusionsModel()
+    @State private var showFollows = false
+    @State private var followMode: FollowListMode = .followers
     @State private var showShareProfile = false
     @State private var showChat = false
     @State private var showFusion = false
     @State private var fusionAfterSettings = false
-    @State private var fusionToOpen: String?
+    @Namespace private var wrappedZoom
     @State private var sendRef: AttachmentRef?
     @State private var showEdit = false
-    @State private var showBannerPicker = false
     @State private var showSettings = false
     @State private var showCreateList = false
-    @State private var bannerCropTarget: CropTarget?
+    /// A list made in the New list sheet; opened once the sheet has gone.
+    @State private var createdList: ListNav?
+    @State private var openList: ListNav?
     @State private var diarySheet: DiaryNavItem?
     @State private var thoughtShare: DiaryEntry?
-    @State private var showWrapped = false
+    @StateObject private var wrappedShelf = WrappedShelfModel()
+    /// The Wrapped volume opened from the card; a nil month is the one being written.
+    @State private var openWrapped: WrappedOpen?
     @State private var showSmartTBR = false
     @State private var showLevelSheet = false
     @State private var showReportUser = false
     @State private var showBlockConfirm = false
-    @Environment(\.dismiss) private var dismiss
+    @State private var showUnfollowConfirm = false
+    @State private var titleInBar = false
     @EnvironmentObject private var appState: AppState
 
     /// Pushed pages for the profile tabs' "Show more" buttons.
@@ -44,212 +50,152 @@ struct ProfileView: View {
     #endif
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color("Background").ignoresSafeArea()
-            content
-            topBar
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(for: String.self) { bookId in
-            BookDetailView(bookId: bookId, user: vm.viewerUser)
-        }
-        .navigationDestination(for: AuthorNav.self) { AuthorDetailView(nav: $0) }
-        .navigationDestination(for: ListNav.self) { nav in
-            ListDetailView(nav: nav, viewer: vm.viewerUser)
-        }
-        // Likes, reposts, follow-ups and deletes all happen inside the sheet;
-        // reloading on close keeps counts and "Show this thread" honest.
-        .sheet(item: $diarySheet, onDismiss: { Task { await vm.reloadThoughts() } }) { nav in
-            DiaryEntryDetailView(entry: nav.entry, viewer: vm.viewerUser, compose: nav.compose)
-        }
-        .sheet(item: $thoughtShare) { entry in
-            ThoughtShareSheet(entry: entry).presentationDetents([.large])
-        }
-        .sheet(isPresented: $showLevelSheet) {
-            if let progress = vm.progress {
-                ProfileLevelSheet(progress: progress, isOwnProfile: vm.isOwnProfile)
+        content
+            .background(Color.paper.ignoresSafeArea())
+            .navigationTitle(titleInBar ? (vm.profile?.displayName ?? "") : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbarContent }
+            .navigationDestination(for: String.self) { bookId in
+                BookDetailView(bookId: bookId, user: vm.viewerUser).bookZoomDestination(bookId)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .diaryEntryDeleted)) { note in
-            if let id = note.object as? String { vm.handleDeletedEntry(id) }
-        }
-        .navigationDestination(for: FullList.self) { fullListPage($0) }
-        .overlay(alignment: .bottom) {
-            if let toast = vm.toastMessage {
-                toastChip(toast)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                            vm.toastMessage = nil
+            .navigationDestination(for: AuthorNav.self) { AuthorDetailView(nav: $0) }
+            .navigationDestination(for: ListNav.self) { nav in
+                ListDetailView(nav: nav, viewer: vm.viewerUser)
+            }
+            .navigationDestination(for: FullList.self) { fullListPage($0) }
+            .navigationDestination(for: DiaryRoute.self) { _ in DiaryView(user: vm.viewerUser) }
+            .cwToast($vm.toastMessage)
+            .sensoryFeedback(trigger: vm.profile?.isFollowing) { old, new in
+                old == false && new == true ? .success : nil
+            }
+            .sensoryFeedback(.warning, trigger: vm.isBlocked) { _, new in new }
+            .task { if vm.isOwnProfile && !fusions.loaded { await fusions.load() } }
+            .task { if vm.isOwnProfile { await wrappedShelf.load(username: vm.profileUsername) } }
+            .onReceive(NotificationCenter.default.publisher(for: .diaryEntryDeleted)) { note in
+                if let id = note.object as? String { vm.handleDeletedEntry(id) }
+            }
+            // Likes, reposts, follow-ups and deletes all happen inside the sheet;
+            // reloading on close keeps counts and "Show this thread" honest.
+            .sheet(item: $diarySheet, onDismiss: { Task { await vm.reloadThoughts() } }) { nav in
+                DiaryEntryDetailView(entry: nav.entry, viewer: vm.viewerUser, compose: nav.compose)
+            }
+            .sheet(item: $thoughtShare) { entry in
+                ThoughtShareSheet(entry: entry).presentationDetents([.large])
+            }
+            .sheet(isPresented: $showLevelSheet) {
+                if let progress = vm.progress {
+                    ProfileLevelSheet(progress: progress, isOwnProfile: vm.isOwnProfile)
+                }
+            }
+            .sheet(isPresented: $showFollows) {
+                if let profile = vm.profile {
+                    FollowListsSheet(username: profile.username, followersCount: profile.followersCount,
+                                     followingCount: profile.followingCount, mode: followMode, viewer: vm.viewerUser)
+                }
+            }
+            .sheet(isPresented: $showShareProfile) {
+                if let profile = vm.profile {
+                    ShareProfileSheet(username: profile.username, displayName: profile.displayName,
+                                      avatarURL: profile.avatarURL, profileID: vm.isOwnProfile ? nil : profile.id)
+                }
+            }
+            .sheet(isPresented: $showEdit) {
+                if let profile = vm.profile {
+                    EditProfileView(profile: profile) {
+                        Task { await vm.fetchAll() }
+                    }
+                }
+            }
+            // One sheet at a time: the Fusion window opens once Settings has gone,
+            // and a Fusion story once the window has.
+            .sheet(isPresented: $showSettings, onDismiss: {
+                if fusionAfterSettings { fusionAfterSettings = false; showFusion = true }
+            }) {
+                if let profile = vm.profile {
+                    SettingsView(profile: profile, onSignOut: {
+                        showSettings = false
+                        appState.signOut()
+                    }, onCreateFusion: {
+                        fusionAfterSettings = true
+                        showSettings = false
+                    })
+                }
+            }
+            .sheet(isPresented: $showCreateList, onDismiss: {
+                if let list = createdList { createdList = nil; openList = list }
+            }) {
+                CreateListSheet(username: vm.profileUsername) { list in
+                    vm.ownLists.insert(list, at: 0)
+                    createdList = ListNav(listId: list.id, username: list.username)
+                }
+            }
+            .navigationDestination(item: $openList) { nav in
+                ListDetailView(nav: nav, viewer: vm.viewerUser)
+            }
+            .sheet(isPresented: $showReportUser) {
+                ReportUserSheet(username: vm.profileUsername) { reason in
+                    Task { await vm.reportUser(reason: reason) }
+                }
+            }
+            .fullScreenCover(item: $openWrapped) { open in
+                WrappedView(month: open.month, preloaded: open.month == nil ? wrappedShelf.current : nil)
+                    .navigationTransition(.zoom(sourceID: "wrapped", in: wrappedZoom))
+            }
+            .fullScreenCover(isPresented: $showChat) {
+                MessagesStack(root: .chat(username: vm.profileUsername), viewer: vm.viewerUser)
+            }
+            .sheet(item: $sendRef) { SendSheetView(attachment: $0) }
+            .sheet(isPresented: $showFusion, onDismiss: { Task { await fusions.load() } }) {
+                FusionCreateSheet(model: fusions)
+            }
+            .fullScreenCover(isPresented: $showSmartTBR) {
+                SmartTBRView(user: vm.viewerUser)
+            }
+            .confirmationDialog("Unfollow @\(vm.profileUsername)?", isPresented: $showUnfollowConfirm, titleVisibility: .visible) {
+                Button("Unfollow", role: .destructive) { Task { await vm.toggleFollow() } }
+                Button("Cancel", role: .cancel) {}
+            }
+            .alert("Block user?", isPresented: $showBlockConfirm) {
+                Button("Cancel", role: .cancel) {}
+                Button("Block", role: .destructive) { Task { await vm.blockUser() } }
+            } message: {
+                Text("They won't be able to follow you, and you'll stop seeing each other's reviews.")
+            }
+    }
+
+    // MARK: - Bar
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        if vm.isOwnProfile {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showShareProfile = true } label: { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel("Share profile")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
+            }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Share profile", systemImage: "square.and.arrow.up") { showShareProfile = true }
+                    if let id = vm.profile?.id {
+                        Button("Send profile", systemImage: "paperplane") {
+                            sendRef = AttachmentRef(kind: AttachKind.profile, refID: id)
                         }
                     }
-            }
-        }
-        .sheet(isPresented: $showFollowers, onDismiss: { followPath = NavigationPath() }) {
-            followListSheet(mode: .followers)
-        }
-        .sheet(isPresented: $showFollowing, onDismiss: { followPath = NavigationPath() }) {
-            followListSheet(mode: .following)
-        }
-        .sheet(item: $shareItem) { item in
-            ShareSheet(items: [item.url])
-                .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showShareProfile) {
-            if let profile = vm.profile {
-                ShareProfileSheet(username: profile.username, displayName: profile.displayName)
-            }
-        }
-        .sheet(isPresented: $showEdit) {
-            if let profile = vm.profile {
-                EditProfileView(profile: profile) {
-                    Task { await vm.fetchAll() }
+                    Divider()
+                    Button("Report user", systemImage: "flag") { showReportUser = true }
+                    if !vm.isBlocked {
+                        Button("Block user", systemImage: "hand.raised", role: .destructive) { showBlockConfirm = true }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
+                .accessibilityLabel("More")
             }
         }
-        // One sheet at a time: the Fusion window opens once Settings has gone,
-        // and a Fusion story once the window has.
-        .sheet(isPresented: $showSettings, onDismiss: {
-            if fusionAfterSettings { fusionAfterSettings = false; showFusion = true }
-        }) {
-            if let profile = vm.profile {
-                SettingsView(profile: profile, onSignOut: {
-                    showSettings = false
-                    appState.signOut()
-                }, onCreateFusion: {
-                    fusionAfterSettings = true
-                    showSettings = false
-                })
-            }
-        }
-        .sheet(isPresented: $showCreateList) {
-            CreateListSheet { title, description, isPrivate in
-                await vm.createList(title: title, description: description, isPrivate: isPrivate)
-            }
-        }
-        .sheet(isPresented: $showBannerPicker) {
-            // Pick the raw image (no square crop), then crop wide in Mantis.
-            ImagePicker(source: .photoLibrary, allowsEditing: false) { image in
-                bannerCropTarget = CropTarget(image: image)
-            }
-        }
-        .fullScreenCover(isPresented: $showWrapped) {
-            WrappedView()
-        }
-        .fullScreenCover(isPresented: $showChat) {
-            MessagesStack(root: .chat(username: vm.profileUsername), viewer: vm.viewerUser)
-        }
-        .sheet(item: $sendRef) { SendSheetView(attachment: $0) }
-        .sheet(isPresented: $showFusion, onDismiss: {
-            if let id = fusionToOpen { fusionToOpen = nil; appState.fusionRoute = .fusion(id: id, introFrom: nil) }
-        }) {
-            FusionHubSheet(myInitial: String(vm.profileUsername.prefix(1)).uppercased()) { id in
-                fusionToOpen = id
-                showFusion = false
-            }
-            .presentationDetents([.large])
-            .presentationBackground(FZ.bg)
-        }
-        .fullScreenCover(isPresented: $showSmartTBR) {
-            SmartTBRView(user: vm.viewerUser)
-        }
-        .fullScreenCover(item: $bannerCropTarget) { target in
-            ImageCropper(image: target.image, ratio: 2.3) { cropped in
-                guard let data = cropped.avatarJPEGData(maxDimension: 1600) else { return }
-                Task { await vm.uploadBanner(data) }
-            }
-        }
-        .confirmationDialog("Report user", isPresented: $showReportUser, titleVisibility: .visible) {
-            ForEach(ModerationService.reportReasons, id: \.self) { reason in
-                Button(reason) { Task { await vm.reportUser(reason: reason) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("Block user?", isPresented: $showBlockConfirm) {
-            Button("Block", role: .destructive) {
-                Task { if await vm.blockUser() { dismiss() } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("They won't be able to follow you, and you'll stop seeing each other's reviews.")
-        }
-        .environment(\.colorScheme, .light)   // profile page is light-mode only
-        .preferredColorScheme(.light)
-    }
-
-    private func shareProfile() {
-        showShareProfile = true
-    }
-
-    // Tapping a follower/following row pushes that user's profile within the sheet.
-    @ViewBuilder
-    private func followListSheet(mode: FollowListMode) -> some View {
-        NavigationStack(path: $followPath) {
-            FollowListView(username: vm.profileUsername, mode: mode) { username in
-                followPath.append(username)
-            }
-            .navigationDestination(for: String.self) { username in
-                ProfileView(username: username, viewer: vm.viewerUser)
-                    .environmentObject(appState)
-            }
-        }
-    }
-
-    // MARK: - Top floating bar (wordmark + actions)
-
-    private var topBar: some View {
-        HStack {
-            if vm.isOwnProfile {
-                Color.clear.frame(width: 36, height: 36)
-            } else {
-                circleButton(systemName: "chevron.left") { dismiss() }
-            }
-            Spacer()
-            Text("PaperBoxd")
-                .font(PB.wordmark(22))
-                .foregroundStyle(Color("TextPrimary"))
-            Spacer()
-            // Settings (hamburger) lives with the nav chrome; Share moved down to
-            // the action row. Own profile only.
-            if vm.isOwnProfile {
-                circleButton(systemName: "line.3.horizontal") { showSettings = true }
-            } else {
-                Color.clear.frame(width: 36, height: 36)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 24)
-        .background(alignment: .top) {
-            // Blur fades to nothing at the bottom so there's no hard blurry/clear
-            // seam — the material is masked by a top-opaque → bottom-clear gradient.
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.55),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .ignoresSafeArea(edges: .top)
-        }
-    }
-
-    private func circleButton(systemName: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color("TextPrimary"))
-                .frame(width: 36, height: 36)
-                .background(Color("TextPrimary").opacity(0.08))
-                .clipShape(Circle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Content
@@ -257,12 +203,13 @@ struct ProfileView: View {
     @ViewBuilder
     private var content: some View {
         if vm.isLoading && vm.profile == nil {
-            PBSpinner().frame(maxHeight: .infinity)
+            BookLoader(width: 56).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let err = vm.errorMessage, vm.profile == nil {
-            errorView(err)
+            CalmState(.error(message: err, retry: { Task { await vm.retry() } }))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let profile = vm.profile {
-            BrutalistRefreshable(onRefresh: { await vm.fetchAll() }, topInset: 56) {
-                VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     ProfileHeaderView(
                         profile: profile,
                         booksCount: vm.shelfTotal,
@@ -270,131 +217,182 @@ struct ProfileView: View {
                         isFollowLoading: vm.isFollowLoading,
                         streak: vm.streak,
                         progress: vm.progress,
-                        readingNow: vm.lastLoggedBook ?? vm.currentlyReadingFallback,
-                        bannerCovers: bannerCoverURLs,
-                        onFollow: { Task { await vm.toggleFollow() } },
+                        isBlocked: vm.isBlocked,
+                        onFollow: {
+                            if profile.isFollowing == true { showUnfollowConfirm = true } else { Task { await vm.toggleFollow() } }
+                        },
                         onEdit: { showEdit = true },
-                        onSettings: { showSettings = true },
-                        onFollowers: { showFollowers = true },
-                        onFollowing: { showFollowing = true },
-                        onShare: { shareProfile() },
-                        onEditBanner: vm.isOwnProfile ? { showBannerPicker = true } : nil,
-                        onReport: { showReportUser = true },
-                        onBlock: { showBlockConfirm = true },
+                        onFollowers: { followMode = .followers; showFollows = true },
+                        onFollowing: { followMode = .following; showFollows = true },
+                        onShare: { showShareProfile = true },
                         onMessage: { showChat = true },
-                        onSendProfile: { sendRef = AttachmentRef(kind: AttachKind.profile, refID: profile.id) },
-                        onAvatarTap: { showLevelSheet = true }
+                        onUnblock: { Task { await vm.unblockUser() } },
+                        onLevel: { showLevelSheet = true }
                     )
+                    .padding(.top, 8)
 
-                    // Private account, Instagram-style: header and Follow stay, and
-                    // everything they have read gives way to the lock card.
-                    let isLocked = profile.canView == false && !vm.isOwnProfile
-                    if isLocked {
-                        VStack(spacing: 8) {
-                            Image(systemName: "lock")
-                                .font(.system(size: 20, weight: .regular))
-                            Text("This account is private")
-                                .font(.headline)
-                            Text(
-                                (profile.hasRequested ?? false)
+                    if vm.isBlocked {
+                        lockCard(icon: "hand.raised", title: "You blocked @\(profile.username)",
+                                 message: "They can't follow or message you, and you won't see each other's reviews.")
+                    } else if profile.canView == false && !vm.isOwnProfile {
+                        // Private account: counts stay, shelves give way to the lock card.
+                        lockCard(icon: "lock", title: "This account is private",
+                                 message: (profile.hasRequested ?? false)
                                     ? "\(profile.displayName) has to approve your request before you can see their shelves, thoughts and lists."
-                                    : "Follow \(profile.displayName) to see their shelves, thoughts and lists."
-                            )
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                                    : "Follow \(profile.displayName) to see their shelves, thoughts and lists.")
+                    } else {
+                        aboveTabs(profile)
+                        Section {
+                            tabContent.padding(.bottom, 40)
+                        } header: {
+                            tabPicker
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 32)
-                        .padding(.top, 48)
-                    }
-
-                    if !isLocked {
-                    if let activity = vm.activity {
-                        ReadingHeatmapView(
-                            activity: activity,
-                            selectedYear: vm.activityYear,
-                            onSelectYear: { vm.selectActivityYear($0) }
-                        )
-                        .padding(.horizontal, 20)
-                        .padding(.top, 28)
-                    }
-
-                    let readingBook = vm.lastLoggedBook ?? vm.currentlyReadingFallback
-                    if readingBook != nil || vm.isOwnProfile {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Eyebrow(text: vm.isOwnProfile ? "Currently reading" : "\(firstName(of: profile)) is reading")
-                                .padding(.horizontal, 20)
-                            if let lb = readingBook {
-                                NavigationLink(value: lb.bookID) {
-                                    LastLoggedBookCard(book: lb)
-                                        .padding(.horizontal, 20)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                LastLoggedEmptyCard()
-                                    .padding(.horizontal, 20)
-                            }
-                        }
-                        .padding(.top, 28)
-                    }
-
-                    if vm.isOwnProfile {
-                        WrappedEntryCard(monthName: currentMonthName) { showWrapped = true }
-                            .padding(.horizontal, 20)
-                            .padding(.top, 28)
-                    }
-
-                    if !vm.favoriteBooks.isEmpty {
-                        FavouriteFourView(
-                            books: vm.favoriteBooks,
-                            title: vm.isOwnProfile ? "Four books I love." : "\(firstName(of: profile))'s four."
-                        )
-                        .padding(.top, 28)
-                    }
-
-                    ProfileDockView(
-                        selected: $vm.selectedTab,
-                        count: tabCount,
-                        onSelect: vm.onTabSelected
-                    )
-                    .padding(.top, 24)
-
-                    tabContent
-
-                    EditorialSignatureView(profile: profile)
-                        .padding(.top, 28)
-                        .padding(.bottom, 24)
                     }
                 }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentOffset.y + geo.contentInsets.top > 56
+            } action: { _, past in
+                withAnimation(.cwOut(CW.d2)) { titleInBar = past }
+            }
+            .refreshable { await vm.fetchAll() }
+            .minimizesDockOnScroll()
+        }
+    }
+
+    @ViewBuilder
+    private func aboveTabs(_ profile: UserProfile) -> some View {
+        let first = firstName(of: profile)
+        if !vm.favoriteBooks.isEmpty {
+            FavouriteFourView(books: vm.favoriteBooks,
+                              title: vm.isOwnProfile ? "Four books I love." : "\(first)'s four.")
+                .padding(.top, 22)
+        }
+        if let book = vm.lastLoggedBook ?? vm.currentlyReadingFallback {
+            NavigationLink(value: book.bookID) {
+                LastLoggedBookCard(book: book, label: vm.isOwnProfile ? "Reading now" : "\(first) is reading")
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 16)
+        }
+        if let activity = vm.activity {
+            ReadingHeatmapView(activity: activity, selectedYear: vm.activityYear,
+                               onSelectYear: { vm.selectActivityYear($0) })
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 24)
+        }
+        if vm.isOwnProfile {
+            WrappedEntryCard(model: wrappedShelf,
+                             onOpen: { openWrapped = WrappedOpen(month: nil) },
+                             onOpenMonth: { openWrapped = WrappedOpen(month: $0) })
+                .matchedTransitionSource(id: "wrapped", in: wrappedZoom)
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 22)
+            fusionsSection.padding(.top, 26)
+        }
+    }
+
+    private var tabPicker: some View {
+        Picker("Profile tab", selection: Binding(get: { vm.selectedTab }, set: { vm.onTabSelected($0) })) {
+            ForEach(ProfileTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(Color.paper)
+        .padding(.top, 18)
+        .sensoryFeedback(.selection, trigger: vm.selectedTab)
+    }
+
+    private func lockCard(icon: String, title: String, message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 20))
+                .foregroundStyle(Color.ink)
+                .frame(width: 52, height: 52)
+                .background(Color.surface2, in: Circle())
+                .accessibilityHidden(true)
+            Text(title).cw(.title3).foregroundStyle(Color.ink).multilineTextAlignment(.center)
+            Text(message).cw(.callout).foregroundStyle(Color.muted).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 28)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 18)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Fusions (own)
+
+    private var fusionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Fusions").cw(.title3).foregroundStyle(Color.ink).accessibilityAddTraits(.isHeader)
+                Text("Two tastes. One discovery.").cw(.footnote).foregroundStyle(Color.muted)
+            }
+            .padding(.horizontal, CW.gutter)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(fusions.list.fusions) { fusion in
+                        Button { appState.fusionRoute = .fusion(id: fusion.id, introFrom: nil) } label: {
+                            fusionTile(fusion)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button { showFusion = true } label: {
+                        VStack(spacing: 6) {
+                            // Your ink, and a dashed space for theirs.
+                            ZStack {
+                                Circle().fill(StoryInk.you.bright).frame(width: 28, height: 28).offset(x: -8)
+                                Circle().strokeBorder(StoryInk.them.bright, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
+                                    .frame(width: 28, height: 28).offset(x: 8)
+                            }
+                            .frame(width: 46, height: 28)
+                            .accessibilityHidden(true)
+                            // AppFusion 01: a live link waits here until someone opens it.
+                            Text(fusions.list.invite == nil ? "Create a Fusion" : "Waiting for them to open it")
+                                .font(.geist(12, .medium, relativeTo: .caption)).multilineTextAlignment(.center)
+                                .padding(.horizontal, 6)
+                        }
+                        .foregroundStyle(Color.muted)
+                        .frame(width: 104, height: 104)
+                        .overlay(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous).strokeBorder(Color.line2, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, CW.gutter)
             }
         }
     }
 
-    private var bannerCoverURLs: [String] {
-        vm.favoriteBooks.compactMap { $0.coverURL }
-    }
-
-    /// The month the Wrapped card offers — always the one in progress.
-    private var currentMonthName: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMMM"
-        return formatter.string(from: Date())
-    }
-
-    private func firstName(of profile: UserProfile) -> String {
-        profile.displayName.split(separator: " ").first.map(String.init) ?? profile.username
-    }
-
-    private func tabCount(_ tab: ProfileTab) -> Int? {
-        guard let p = vm.profile else { return nil }
-        switch tab {
-        case .bookshelf: return vm.shelfTotal ?? p.booksReadCount
-        case .diary:     return p.thoughtsCount
-        case .lists:     return p.listsCount
-        case .tbr:       return vm.tbrItems.isEmpty ? nil : vm.tbrItems.count
+    private func fusionTile(_ fusion: FusionSummary) -> some View {
+        VStack(spacing: 6) {
+            // The two inks, overlapping as far as the score goes.
+            Overprint(score: fusion.score ?? 30, diameter: 30, meet: false)
+                .frame(height: 30)
+                .accessibilityHidden(true)
+            // Low data has no score; the tile just says who.
+            if let score = fusion.score {
+                Text("\(score)%").font(.geistMono(15, .semibold, relativeTo: .callout)).foregroundStyle(Color.ink)
+            }
+            Text("with \(fusion.them.first.isEmpty ? fusion.them.username : fusion.them.first)")
+                .font(.geist(12, relativeTo: .caption))
+                .foregroundStyle(Color.muted)
+                .lineLimit(1)
         }
+        .padding(.horizontal, 8)
+        .frame(width: 104, height: 104)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
+
+    // MARK: - Tabs
 
     @ViewBuilder
     private var tabContent: some View {
@@ -403,11 +401,32 @@ struct ProfileView: View {
             ShelfGridView(
                 books: vm.shelfBooks,
                 isLoading: vm.isLoadingShelf,
-                limit: 9,
+                limit: 12,
                 showMore: .bookshelf,
                 onAppearItem: { await vm.fetchShelfIfNeeded(item: $0) }
             )
         case .diary:
+            if vm.isOwnProfile {
+                NavigationLink(value: DiaryRoute()) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Your reading log").cw(.label).foregroundStyle(Color.muted)
+                            Text("The Diary.").cw(.headline).foregroundStyle(Color.ink)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.muted)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 16)
+            }
             DiaryListView(
                 entries: vm.diaryEntries,
                 isLoading: vm.isLoadingDiary,
@@ -426,31 +445,47 @@ struct ProfileView: View {
                 onCreate: { showCreateList = true }
             )
         case .tbr:
-            VStack(spacing: 0) {
-                // Smart TBR — own profile only; the reader's shelf, ordered.
+            VStack(alignment: .leading, spacing: 0) {
+                // Smart TBR — own profile only; Jazy picks from your own pile.
                 if vm.isOwnProfile && !vm.tbrItems.isEmpty {
                     Button { showSmartTBR = true } label: {
-                        HStack {
-                            Text("WHAT SHOULD I READ NEXT?")
-                                .font(PB.mono(11, .medium)).tracking(1.5)
-                            Spacer()
-                            Text("PLUS").font(PB.mono(9, .semibold)).tracking(1.5)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .overlay(Rectangle().strokeBorder(Color("TextPrimary"), lineWidth: 1))
+                        HStack(spacing: 12) {
+                            PipGlyph(blink: false, gaze: 0, excited: false, thinking: false)
+                                .pipSized(26)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Plus").cw(.label).foregroundStyle(Color.muted)
+                                Text("What should I read next?").cw(.headline).foregroundStyle(Color.ink)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.muted)
                         }
-                        .foregroundStyle(Color("TextPrimary"))
-                        .padding(.horizontal, 14).padding(.vertical, 11)
-                        .overlay(Rectangle().strokeBorder(Color("TextPrimary"), lineWidth: 1.5))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 16)
+                }
+                if !vm.tbrItems.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("To Be Read").cw(.title3).foregroundStyle(Color.ink)
+                        Text("\(vm.tbrItems.count)")
+                            .font(.geistMono(19, .medium, relativeTo: .title3))
+                            .foregroundStyle(Color.muted)
+                    }
+                    .padding(.horizontal, CW.gutter)
                     .padding(.top, 16)
                 }
                 TBRGridView(
                     items: vm.tbrItems,
                     isLoading: vm.isLoadingTBR,
                     emptyMessage: "Nothing on the TBR list yet",
-                    limit: 9,
+                    limit: 12,
                     showMore: .tbr
                 )
             }
@@ -477,44 +512,23 @@ struct ProfileView: View {
                 )
             }
         }
-        .background(Color("Background").ignoresSafeArea())
-        .navigationTitle(fullListTitle(which))
+        .background(Color.paper.ignoresSafeArea())
+        .navigationTitle(which == .bookshelf ? "Bookshelf" : "To Be Read")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .environment(\.colorScheme, .light)
     }
 
-    private func fullListTitle(_ which: FullList) -> String {
-        switch which {
-        case .bookshelf: return "Bookshelf"
-        case .tbr:       return "To Be Read"
-        }
-    }
+    // MARK: - Helpers
 
-    private func errorView(_ msg: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.circle")
-                .font(.system(size: 40)).foregroundStyle(Color("TextSecondary"))
-            Text(msg)
-                .font(PB.serifItalic(14))
-                .foregroundStyle(Color("TextSecondary"))
-                .multilineTextAlignment(.center)
-            Button("Retry") { Task { await vm.retry() } }
-                .foregroundStyle(Color("Accent"))
-        }
-        .padding(32)
-        .frame(maxHeight: .infinity)
+    private func firstName(of profile: UserProfile) -> String {
+        profile.displayName.split(separator: " ").first.map(String.init) ?? profile.username
     }
+}
 
-    private func toastChip(_ msg: String) -> some View {
-        Text(msg)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .background(Color(white: 0.15).opacity(0.95))
-            .clipShape(Capsule())
-            .padding(.bottom, 100)
-    }
+/// Which Wrapped volume the profile card opened.
+struct WrappedOpen: Identifiable {
+    /// "YYYY-MM"; nil is the month being written.
+    let month: String?
+    var id: String { month ?? "current" }
 }
 
 // MARK: - Share

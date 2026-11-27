@@ -1,38 +1,38 @@
 import SwiftUI
 
+/// A reader result: avatar, name, @username · books, and Follow in place
+/// (Following, or Requested for a private reader).
 struct UserSearchResultRow: View {
     let user: UserProfile
+    var isMe = false
+    var busy = false
+    var onFollow: () -> Void = { }
 
     var body: some View {
         HStack(spacing: 14) {
-            AvatarView(url: user.avatarURL, size: 44)
+            AvatarView(url: user.avatarURL, size: 40, name: user.displayName)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(user.displayName)
-                    .font(PB.serif(14.5))
-                    .foregroundStyle(BK.ink)
+                    .font(.geist(16, .semibold, relativeTo: .body))
+                    .foregroundStyle(Color.ink)
                     .lineLimit(1)
-                Text("@\(user.username)")
-                    .font(PB.mono(11))
-                    .foregroundStyle(BK.muted)
+                (Text("@\(user.username) · ") + Text("\(user.booksReadCount)").font(.geistMono(13, relativeTo: .footnote)) + Text(" books"))
+                    .cw(.footnote)
+                    .foregroundStyle(Color.muted)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
 
-            VStack(alignment: .trailing, spacing: 1) {
-                Text("\(user.booksReadCount)")
-                    .font(PB.mono(12, .medium))
-                    .foregroundStyle(BK.ink)
-                Text("BOOKS")
-                    .font(PB.mono(8.5))
-                    .tracking(1.6)
-                    .foregroundStyle(BK.muted)
+            if !isMe {
+                let on = (user.isFollowing ?? false) || (user.hasRequested ?? false)
+                Button(user.isFollowing == true ? "Following" : (user.hasRequested == true ? "Requested" : "Follow"), action: onFollow)
+                    .buttonStyle(CWButtonStyle(kind: on ? .line : .ink, size: .sm, loading: busy))
+                    .disabled(busy)
             }
-            .fixedSize()
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
     }
 }

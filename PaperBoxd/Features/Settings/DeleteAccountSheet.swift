@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Three-step delete-account bottom sheet, mirroring the web dialog
-/// (delete-account-dialog.tsx): pick exit reasons → confirm → goodbye.
+/// Three-step delete-account sheet (AppSettings 08–09), mirroring the web
+/// dialog (delete-account-dialog.tsx): pick exit reasons → confirm → goodbye.
 /// Reasons are sent as `{reasons: string[]}` to DELETE /api/v1/users/me and
 /// persisted server-side in the account_deletions audit table.
 struct DeleteAccountSheet: View {
@@ -17,7 +17,8 @@ struct DeleteAccountSheet: View {
     @State private var isDeleting = false
     @State private var errorMessage: String?
 
-    // Same options as the web dialog, order included.
+    // Same options as the web dialog, order included. Several may be picked,
+    // as on the web.
     private static let reasons = [
         "I'm not using this account anymore",
         "I have privacy concerns",
@@ -28,6 +29,13 @@ struct DeleteAccountSheet: View {
         "Other",
     ]
 
+    private static let removals = [
+        "Your profile and all personal information",
+        "All your books, lists, and reading data",
+        "All your activities and reviews",
+        "Your followers and following relationships",
+    ]
+
     private var isFormValid: Bool {
         if selectedReasons.isEmpty { return false }
         if selectedReasons.contains("Other")
@@ -36,18 +44,33 @@ struct DeleteAccountSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            switch step {
-            case .reason:  reasonStep
-            case .confirm: confirmStep
-            case .goodbye: goodbyeStep
+        NavigationStack {
+            Group {
+                switch step {
+                case .reason:  reasonStep
+                case .confirm: confirmStep
+                case .goodbye: goodbyeStep
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color.surface)
+            .navigationTitle("Delete Account")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // The board's sheet bar: a soft button on the left, the title centred.
+                ToolbarItem(placement: .cancellationAction) {
+                    switch step {
+                    case .reason: Button("Cancel") { dismiss() }
+                    case .confirm: Button("Go back") { step = .reason }.disabled(isDeleting)
+                    case .goodbye: EmptyView()
+                    }
+                }
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color("Background").ignoresSafeArea())
-        .animation(.easeInOut(duration: 0.2), value: step)
+        .tint(Color.ink)
+        .animation(.cwInOut(CW.d2), value: step)
         .interactiveDismissDisabled(step == .goodbye || isDeleting)
+        .sensoryFeedback(.warning, trigger: isDeleting) { _, new in new }
         .alert("Couldn't delete account",
                isPresented: Binding(get: { errorMessage != nil },
                                     set: { if !$0 { errorMessage = nil } })) {
@@ -57,230 +80,139 @@ struct DeleteAccountSheet: View {
         }
     }
 
-    // MARK: - Step 1: Reasons
+    // MARK: - 08 Reasons
 
     private var reasonStep: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            sheetHeader(title: "Delete Account",
-                        subtitle: "We're sorry to see you go. Please let us know why you're deleting your account.")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("We're sorry to see you go").cw(.title2).foregroundStyle(Color.ink)
+                Text("Please let us know why you're deleting your account.")
+                    .cw(.callout).foregroundStyle(Color.ink2)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Self.reasons, id: \.self) { reason in
-                        reasonRow(reason)
-                    }
+                VStack(spacing: 8) {
+                    ForEach(Self.reasons, id: \.self) { reasonRow($0) }
                 }
-                .padding(.vertical, 4)
-            }
-            .padding(.top, 18)
+                .padding(.top, 10)
 
-            HStack(spacing: 12) {
-                secondaryButton("Cancel") { dismiss() }
-                destructiveButton("Continue", disabled: !isFormValid) {
-                    step = .confirm
-                }
+                Button("Continue") { step = .confirm }
+                    .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+                    .disabled(!isFormValid)
+                    .padding(.top, 6)
             }
-            .padding(.top, 18)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
         }
     }
 
     private func reasonRow(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let on = selectedReasons.contains(reason)
+        let shape = RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous)
+        return VStack(spacing: 8) {
             Button {
-                if selectedReasons.contains(reason) {
+                if on {
                     selectedReasons.remove(reason)
                     if reason == "Other" { otherReason = "" }
                 } else {
                     selectedReasons.insert(reason)
                 }
             } label: {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: selectedReasons.contains(reason) ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 19))
-                        .foregroundStyle(selectedReasons.contains(reason) ? Color("Accent") : Color("TextSecondary"))
+                HStack(spacing: 14) {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22, weight: .light))
+                        .foregroundStyle(on ? Color.ink : Color.line2)
+                        .accessibilityHidden(true)
                     Text(reason)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color("TextPrimary"))
+                        .font(.geist(15, .medium, relativeTo: .callout))
+                        .foregroundStyle(Color.ink)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 48)
+                .overlay(shape.strokeBorder(on ? Color.ink : Color.line2, lineWidth: on ? 1.5 : 1))
+                .contentShape(shape)
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(on ? .isSelected : [])
 
-            if reason == "Other", selectedReasons.contains("Other") {
+            if reason == "Other", on {
                 TextField("Please specify…", text: $otherReason)
-                    .font(.system(size: 15))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color("Surface"))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(.leading, 31)
+                    .font(.geist(15, relativeTo: .callout))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 48)
+                    .background(Color.surface2, in: RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous))
             }
         }
     }
 
-    // MARK: - Step 2: Confirm
+    // MARK: - 09 Confirm
 
     private var confirmStep: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(Color("Error").opacity(0.12)).frame(width: 44, height: 44)
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(Color("Error"))
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Are you sure?")
-                        .font(PB.serif(22))
-                        .foregroundStyle(Color("TextPrimary"))
-                    Text("This action cannot be undone")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color("TextSecondary"))
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Are you sure?").cw(.title2).foregroundStyle(Color.ink)
                 Text("Deleting your account will permanently remove:")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color("TextPrimary"))
-                VStack(alignment: .leading, spacing: 5) {
-                    bulletLine("Your profile and all personal information")
-                    bulletLine("All your books, lists, and reading data")
-                    bulletLine("Your followers and following relationships")
-                    bulletLine("All your activities and reviews")
-                }
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color("Error").opacity(0.06))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color("Error").opacity(0.25), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .padding(.top, 18)
+                    .cw(.callout).foregroundStyle(Color.ink2)
 
-            HStack(spacing: 12) {
-                secondaryButton("Go back", disabled: isDeleting) { step = .reason }
-                destructiveButton(isDeleting ? "Deleting…" : "Delete my account",
-                                  disabled: isDeleting,
-                                  showsProgress: isDeleting) {
-                    Task { await deleteAccount() }
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Self.removals, id: \.self) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.danger)
+                                .accessibilityHidden(true)
+                            Text(line)
+                                .font(.geist(14, relativeTo: .subheadline))
+                                .foregroundStyle(Color.ink)
+                        }
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.danger.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                Text("This action cannot be undone")
+                    .font(.geist(13, .semibold, relativeTo: .footnote))
+                    .foregroundStyle(Color.danger)
+
+                // Not disabled while deleting, so the ring shows at full
+                // strength; `deleteAccount` guards re-entry.
+                Button("Delete my account") { Task { await deleteAccount() } }
+                    .buttonStyle(CWButtonStyle(kind: .destructive, fullWidth: true, loading: isDeleting))
+                Button("Go back") { step = .reason }
+                    .buttonStyle(CWButtonStyle(kind: .line, fullWidth: true))
+                    .disabled(isDeleting)
             }
-            .padding(.top, 22)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
         }
     }
 
-    private func bulletLine(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text("•").foregroundStyle(Color("TextSecondary"))
-            Text(text)
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color("TextSecondary"))
-        }
-    }
-
-    // MARK: - Step 3: Goodbye
+    // MARK: - Goodbye
 
     private var goodbyeStep: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Circle().fill(Color("Surface")).frame(width: 64, height: 64)
-                Image(systemName: "trash")
-                    .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(Color("TextSecondary"))
-            }
-            .padding(.top, 8)
-
-            Text("We're sorry to see you go")
-                .font(PB.serif(22))
-                .foregroundStyle(Color("TextPrimary"))
-                .padding(.top, 16)
-
+        VStack(spacing: 14) {
+            Image(systemName: "trash")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(Color.muted)
+                .frame(width: 64, height: 64)
+                .background(Color.surface2, in: Circle())
+                .accessibilityHidden(true)
+            Text("We're sorry to see you go").cw(.title2).foregroundStyle(Color.ink)
             Text("Your account has been successfully deleted. Thank you for being part of our community.")
-                .font(.system(size: 14))
-                .foregroundStyle(Color("TextSecondary"))
+                .cw(.callout)
+                .foregroundStyle(Color.muted)
                 .multilineTextAlignment(.center)
-                .padding(.top, 8)
-
-            Button {
-                onDeleted()
-            } label: {
-                Text("Okay")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(Color("Accent"))
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 24)
+            Button("Okay", action: onDeleted)
+                .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+                .padding(.top, 10)
         }
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - Shared chrome
-
-    private func sheetHeader(title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                    .font(PB.serif(24))
-                    .foregroundStyle(Color("TextPrimary"))
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color("TextSecondary"))
-                        .frame(width: 30, height: 30)
-                        .background(Color("Surface"))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-            }
-            Text(subtitle)
-                .font(.system(size: 14))
-                .foregroundStyle(Color("TextSecondary"))
-        }
-    }
-
-    private func secondaryButton(_ title: String, disabled: Bool = false,
-                                 action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 15, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(Color("Surface"))
-                .foregroundStyle(Color("TextPrimary"))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
-    }
-
-    private func destructiveButton(_ title: String, disabled: Bool = false,
-                                   showsProgress: Bool = false,
-                                   action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if showsProgress { ProgressView().tint(.white).scaleEffect(0.8) }
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
-            .background(Color("Error"))
-            .foregroundStyle(.white)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled && !showsProgress ? 0.5 : 1)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 32)
     }
 
     // MARK: - Delete

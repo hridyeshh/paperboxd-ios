@@ -1,37 +1,40 @@
-import Combine
 import SwiftUI
 
-/// Ask Jazy — the merged vibe-search + Scan & Know entry, as a shelf.
+/// Ask Jazy — vibe search plus the Scan & Know entry, drawn as a shelf
+/// (boards AppJazyEntry, AppJazyAsk, AppJazyPull). Four beats:
 ///
-/// The feature runs the same four beats the Scan flow already runs, so the two
-/// halves read as one thing rather than two design systems behind one bar:
+///   01 label   write a feeling on the shelf label
+///   02 pull    the shelf runs past a fixed reading rule; the log says what is happening
+///   03 hinge   one cover comes out of the wall            (JazyResultsDeck)
+///   04 match   the screen exhales to surface              (JazyResultsDeck)
 ///
-///   01 raw      Shelf label  — write a feeling on a label, hard ink frames
-///   02 machine  Pulling      — the shelf runs past, log, marquee
-///   03 hinge    The pull     — one spine turns face-out, borders thin
-///   04 calm     The match    — whitespace, hairlines, serif  (JazyResultsDeck)
-///
-/// One kit: `SK`, which is the app's own light palette. There is no `JZ`.
+/// Paper and ink; covers and spines carry the only colour.
 enum JZ {
-    /// The five phrases behind the tabs clipped to the shelf label.
-    /// ponytail: four fit the card edge at 390pt; the fifth lives here for the
-    /// day someone makes the row scroll.
+    /// The index chips tucked behind the label. Four fit at 393 pt.
     static let tabs = ["cosy", "wreck me", "found family", "gothic"]
 }
 
 struct JazyView: View {
     let user: User
 
+    init(user: User, initialQuery: String = "") {
+        self.user = user
+        _query = State(initialValue: initialQuery)
+    }
+
     @Environment(\.dismiss) private var dismiss
     @AppStorage("pb_scans_remaining") private var scansRemaining: Int = 3
     @AppStorage("pb_scans_unlimited") private var scansUnlimited = false
 
     @State private var query = ""
+    /// The chip tapped last turns ink.
+    @State private var lastTab: String?
     @FocusState private var focused: Bool
     @State private var showScan = false
     @State private var matches: [VibeMatch] = []
     @State private var isSearching = false
-    @State private var errorMessage: String?
+    @State private var failure: Failure?
+    @State private var failureCount = 0
     @State private var showResults = false
     /// Conversation state. The session lets "shorter" refine the last ask; the
     /// pending question is what Jazy wants settled before answering it.
@@ -41,6 +44,8 @@ struct JazyView: View {
     /// What the deck header quotes: the raw ask, or on a refinement the
     /// accumulated one — "shorter" alone would read as a search for that word.
     @State private var deckAsk = ""
+    /// The line under the quote while the shelf runs: what Jazy heard.
+    @State private var pullContext: (label: String, value: String)?
     /// Bookshelf + TBR size, loaded once per open. Nil = unknown, and unknown
     /// always lets the scan through.
     @State private var shelfSize: Int?
@@ -56,9 +61,30 @@ struct JazyView: View {
     /// as a shelf. Under this it flashes and looks like a glitch.
     private static let minPullDisplay: TimeInterval = 0.8
 
+    /// The one calm line under the buttons when a pull brings back no deck.
+    private enum Failure: Equatable {
+        case empty, offline, jammed(String)
+
+        var text: String {
+            switch self {
+            case .empty: "Nothing on this shelf — try dropping a word"
+            case .offline: "Jazy needs a connection to pull a shelf. Your label is kept."
+            case let .jammed(message): message
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .empty: "books.vertical"
+            case .offline: "wifi.slash"
+            case .jammed: "exclamationmark.circle"
+            }
+        }
+    }
+
     var body: some View {
         ZStack {
-            SK.bg.ignoresSafeArea()
+            Color.paper.ignoresSafeArea()
 
             if showResults {
                 JazyResultsDeck(query: deckAsk.isEmpty ? query : deckAsk, intro: deckIntro, matches: matches, user: user) {
@@ -66,34 +92,23 @@ struct JazyView: View {
                 }
                 .transition(.opacity)
             } else if isSearching {
-                JazyPullingView(query: query)
+                JazyPullingView(query: query, context: pullContext)
                     .transition(.opacity)
             } else {
                 entryLayer
                     .transition(.opacity)
             }
         }
-        .overlay {
-            if showTasteGate {
-                JazyTasteGateSheet(shelfSize: shelfSize ?? 0) {
-                    withAnimation(.easeInOut(duration: 0.2)) { showTasteGate = false }
-                }
-                .transition(.opacity)
-            }
-            if showPaywall {
-                PlusPaywallView(
-                    feature: .jazy,
-                    onUnlocked: {
-                        withAnimation(.easeInOut(duration: 0.2)) { showPaywall = false }
-                        submit()
-                    },
-                    onDismiss: { withAnimation(.easeInOut(duration: 0.2)) { showPaywall = false } }
-                )
-                .transition(.opacity)
-            }
+        .sheet(isPresented: $showTasteGate) {
+            JazyTasteGateSheet(shelfSize: shelfSize ?? 0) { showTasteGate = false }
         }
-        .preferredColorScheme(.light)
+        .sheet(isPresented: $showPaywall) {
+            PlusPaywallView(feature: .jazy,
+                            onUnlocked: { showPaywall = false; submit() },
+                            onDismiss: { showPaywall = false })
+        }
         .fullScreenCover(isPresented: $showScan) { ScanFlowView() }
+        .sensoryFeedback(.warning, trigger: failureCount)
         // Loaded up front so tapping the camera never waits on the network.
         .task { shelfSize = await JazyTaste.shelfSize(username: user.username) }
     }
@@ -104,7 +119,7 @@ struct JazyView: View {
     /// always lets the scan through — a hiccup must not remove a feature.
     private func openScan() {
         if let shelfSize, shelfSize < JazyTaste.minimumShelf {
-            withAnimation(.easeInOut(duration: 0.2)) { showTasteGate = true }
+            showTasteGate = true
         } else {
             showScan = true
         }
@@ -113,226 +128,251 @@ struct JazyView: View {
     // MARK: - 01 · Shelf label
 
     private var entryLayer: some View {
-        ZStack(alignment: .bottom) {
-            // The wall at rest: context, not the reading surface.
-            JazyShelfWall(running: false)
-                .frame(height: 470)
-                .opacity(0.30)
-                .saturation(0.55)
-                .allowsHitTesting(false)
+        ZStack(alignment: .top) {
+            // The parked shelf and the footer stay where they are; the
+            // keyboard covers them rather than pushing them up.
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                JazyShelfWall(moving: false, reading: false)
+                    .frame(height: 360)
+                    .opacity(0.30)
+                    .saturation(0.55)
+                    .padding(.bottom, 14)
+                HStack {
+                    Text(scansUnlimited ? "Unlimited scans · Plus" : "\(scansRemaining) free scans left")
+                    Spacer()
+                    Text("01 / label")
+                }
+                .cw(.label)
+                .foregroundStyle(Color.muted)
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 12)
+            }
+            .allowsHitTesting(false)
+            .ignoresSafeArea(.keyboard)
 
             VStack(spacing: 0) {
                 header
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
-
-                Rectangle().fill(SK.ink).frame(height: 2)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
-
-                tabRow
-                    .padding(.horizontal, 20)
-                    .padding(.top, focused ? 18 : 34)
-
-                shelfLabel
-                    .padding(.horizontal, 20)
-
-                actions
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(PB.mono(10.5))
-                        .tracking(1.2)
-                        .textCase(.uppercase)
-                        .foregroundStyle(SK.accent)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 14)
+                if failure == .offline {
+                    CalmState(.offline(message: "No internet connection"))
+                        .padding(.horizontal, 12)
+                        .transition(.opacity)
+                } else {
+                    Rectangle().fill(Color.line).frame(height: 1).padding(.horizontal, CW.gutter)
                 }
 
-                // Jazy's one question. Two taps, no form. Tapping an option
-                // re-sends the same ask with the answer attached; Jazy never
-                // asks a second time.
-                if let pendingQuestion {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(pendingQuestion.text)
-                            .font(PB.serif(17))
-                            .foregroundStyle(SK.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            ForEach(pendingQuestion.options, id: \.self) { option in
-                                Button { submit(answer: option) } label: {
-                                    MonoLabel(text: option, size: 9.5, tracking: 1.2, color: SK.ink)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 9)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(BrutalButtonStyle(fill: SK.panel, shadowColor: SK.ink,
-                                                               border: SK.ink, borderWidth: 2, offset: 3))
-                            }
+                ScrollView {
+                    VStack(spacing: 0) {
+                        tabRow
+                        shelfLabel
+                        actions
+                        if let failure {
+                            failureNote(failure)
+                                .transition(.opacity)
+                        }
+                        if let pendingQuestion {
+                            question(pendingQuestion)
+                                .transition(.opacity)
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 18)
-                    .transition(.opacity)
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.bottom, 40)
                 }
-
-                Spacer(minLength: 0)
-
-                HStack {
-                    MonoLabel(text: scansUnlimited ? "Unlimited scans · Plus" : "\(scansRemaining) free scans left",
-                              size: 9.5, tracking: 1.8, color: SK.sub)
-                    Spacer()
-                    MonoLabel(text: "01 / label", size: 9.5, tracking: 1.8, color: SK.faint)
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .animation(.easeInOut(duration: 0.28), value: focused)
+        .animation(.easeInOut(duration: CW.d2), value: failure)
+        .onChange(of: query) { if query.isEmpty { lastTab = nil } }
     }
 
     private var header: some View {
         HStack {
-            MonoLabel(text: "Ask Jazy", size: 10, tracking: 2.4, color: SK.ink, weight: .semibold)
+            Text("Ask Jazy").cw(.label).foregroundStyle(Color.ink)
             Spacer()
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(SK.ink)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.ink)
                     .frame(width: 44, height: 44)
+                    .cwGlassCircle()
             }
-            .buttonStyle(BrutalButtonStyle(fill: SK.panel, shadowColor: SK.ink, border: SK.ink,
-                                           borderWidth: 2, offset: 3))
+            .buttonStyle(.plain)
             .accessibilityLabel("Close Ask Jazy")
         }
+        .frame(height: 58)
+        .padding(.leading, CW.gutter)
+        .padding(.trailing, 16)
     }
 
-    /// The old suggestion chips, re-read as index-card dividers clipped to the
-    /// top edge of the label. Same job, none of the chat-assistant reading.
+    /// Index chips clipped to the top edge of the label. The bottom 14 pt
+    /// tuck under the card, so the target stays 44 while 30 show.
     private var tabRow: some View {
-        HStack(spacing: 6) {
-            ForEach(JZ.tabs, id: \.self) { tab in
-                Button {
-                    let trimmed = query.trimmingCharacters(in: .whitespaces)
-                    query = trimmed.isEmpty ? tab : trimmed + " " + tab
-                    focused = true
-                } label: {
-                    MonoLabel(text: tab, size: 9.5, tracking: 1.2, color: SK.ink)
-                        .padding(.horizontal, 10)
-                        // The bottom 14pt tuck behind the label card, so the tap
-                        // target stays 44 while only the tab reads as visible.
-                        .frame(height: 44, alignment: .top)
-                        .padding(.top, 8)
-                        .background(Color(hex: 0xE9E2D1))
-                        .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(JZ.tabs, id: \.self) { tab in
+                    let on = tab == lastTab
+                    let shape = UnevenRoundedRectangle(topLeadingRadius: 10, topTrailingRadius: 10, style: .continuous)
+                    Button {
+                        let trimmed = query.trimmingCharacters(in: .whitespaces)
+                        query = trimmed.isEmpty ? tab : trimmed + " " + tab
+                        lastTab = tab
+                        focused = true
+                    } label: {
+                        Text(tab)
+                            .cw(.label)
+                            .foregroundStyle(on ? Color.onInk : Color.ink)
+                            .padding(.horizontal, 11)
+                            .padding(.top, 8)
+                            .frame(height: 44, alignment: .top)
+                            .background(on ? Color.ink : Color.surface2, in: shape)
+                            .overlay { if !on { shape.strokeBorder(Color.line, lineWidth: 1) } }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
-            Spacer(minLength: 0)
+            .padding(.leading, 6)
         }
-        .padding(.leading, 4)
+        .scrollClipDisabled()
+        .padding(.top, focused ? 14 : 30)
         .padding(.bottom, -14)
     }
 
     private var shelfLabel: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let card = RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
-                MonoLabel(text: "Shelf label", size: 9.5, tracking: 2.2, color: SK.faint)
+                Text("Shelf label").cw(.label).foregroundStyle(Color.muted)
                 Spacer()
                 PipFace(thinking: hasText)
-                    .frame(width: 30, height: 32)
-                    .offset(x: 2, y: -4)
+                    .pipSized(30)
+                    .padding(.top, -6)
+                    .padding(.trailing, -2)
+                    .accessibilityHidden(true)
             }
 
-            Text("What shelf are you\nlooking for?")
-                .font(PB.serif(25, .semibold))
-                .foregroundStyle(SK.ink)
-                .lineSpacing(2)
-                .padding(.top, 8)
+            Text("What shelf are you looking for?")
+                .font(.geist(25, .semibold, relativeTo: .title2))
+                .tracking(-0.75)
+                .foregroundStyle(Color.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
 
-            HStack(spacing: 2) {
-                ZStack(alignment: .leading) {
-                    if !hasText {
-                        Text("a cosy autumn mystery…")
-                            .font(PB.serifItalic(16))
-                            .foregroundStyle(SK.faint)
-                            .lineLimit(1)
-                    }
-                    TextField("", text: $query)
-                        .focused($focused)
-                        .font(PB.serifItalic(16))
-                        .foregroundStyle(SK.ink)
-                        .tint(SK.accent)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .onSubmit { submit() }
+            TextField("", text: $query, prompt: Text("a cosy autumn mystery…").foregroundStyle(Color.muted))
+                .focused($focused)
+                .font(.geist(17, relativeTo: .body))
+                .foregroundStyle(Color.ink)
+                .tint(Color.ink)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { submit() }
+                .accessibilityLabel("Shelf label")
+                .frame(minHeight: 34)
+                .padding(.bottom, 8)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(focused ? Color.ink : Color.line2).frame(height: 1.5)
                 }
-                .frame(height: 24)
-            }
-            .padding(.top, 18)
-            .padding(.bottom, 9)
-            .overlay(alignment: .bottom) { Rectangle().fill(SK.ink).frame(height: 2) }
+                .padding(.top, 16)
 
-            MonoLabel(text: "Write a feeling, not a title", size: 9, tracking: 1.6, color: SK.faint)
-                .padding(.top, 9)
+            Text("Write a feeling, not a title")
+                .cw(.label)
+                .foregroundStyle(Color.muted)
+                .padding(.top, 10)
         }
-        .padding(16)
+        .padding(.horizontal, 18)
+        .padding(.top, 18)
+        .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SK.panel)
-        .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
-        .background(Rectangle().fill(SK.ink).offset(x: 4, y: 4))
-        .padding(.trailing, 4)
-        .padding(.bottom, 4)
+        .background { card.fill(Color.surface).coverShadow() }
+        .overlay(card.strokeBorder(Color.line, lineWidth: 1))
     }
 
-    /// Vibe search and Scan are siblings — same frame, same height, same weight.
-    /// The camera no longer hides behind a soft glyph at the side of a pill.
+    /// Vibe search and Scan are siblings: same height, same row.
     private var actions: some View {
         HStack(spacing: 10) {
-            Button(action: { submit() }) {
+            Button { submit() } label: {
                 HStack(spacing: 8) {
-                    MonoLabel(text: "Pull the shelf", size: 12.5, tracking: 1.4,
-                              color: SK.panel, weight: .semibold)
+                    Text("Pull the shelf")
                     Image(systemName: "arrow.right")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(SK.panel)
                 }
                 .frame(maxWidth: .infinity, minHeight: 56)
             }
-            .buttonStyle(BrutalButtonStyle(fill: SK.ink, shadowColor: SK.ink.opacity(0.78),
-                                           border: SK.ink, borderWidth: 2, offset: 4))
+            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
             .disabled(!hasText || isSearching)
-            .opacity(hasText ? 1 : 0.45)
 
             Button(action: openScan) {
                 Image(systemName: "viewfinder")
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(SK.ink)
+                    .font(.system(size: 20))
                     .frame(width: 56, height: 56)
             }
-            .buttonStyle(BrutalButtonStyle(fill: SK.panel, shadowColor: SK.ink,
-                                           border: SK.ink, borderWidth: 2, offset: 4))
+            .buttonStyle(CWButtonStyle(kind: .line, icon: true))
             .accessibilityLabel("Scan a cover")
         }
-        .padding(.trailing, 4)
-        .padding(.bottom, 4)
+        .padding(.top, 16)
     }
 
-    // MARK: - Search
+    private func failureNote(_ failure: Failure) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: failure.icon)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            Text(failure.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .font(.geist(14, relativeTo: .subheadline))
+        .foregroundStyle(Color.ink)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .background(Color.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.top, 16)
+    }
+
+    /// Jazy's one question. Two taps, no form: an option re-sends the same
+    /// ask with the answer attached, and Jazy never asks a second time.
+    private func question(_ q: (text: String, options: [String])) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                PipFace()
+                    .pipSized(20)
+                    .frame(width: 32, height: 32)
+                    .background(Color.surface, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.line2, lineWidth: 1))
+                    .padding(.top, -4)
+                    .accessibilityHidden(true)
+                Text(q.text)
+                    .font(.geist(17, .medium, relativeTo: .body))
+                    .tracking(-0.2)
+                    .foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                ForEach(q.options, id: \.self) { option in
+                    Button(option) { submit(answer: option) }
+                        .buttonStyle(CWButtonStyle(kind: .line, size: .md, fullWidth: true))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 20)
+    }
+
+    // MARK: - Ask
 
     private func submit(answer: String? = nil) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isSearching else { return }
         focused = false
         if plus.isActive == false {
-            withAnimation(.easeInOut(duration: 0.2)) { showPaywall = true }
+            showPaywall = true
             return
         }
-        errorMessage = nil
+        failure = nil
         pendingQuestion = nil
+        // A follow-up keeps the session, so the pull names what it refines.
+        pullContext = answer.map { ("You answered", $0) }
+            ?? (sessionId != nil && !deckAsk.isEmpty ? ("Refining", deckAsk) : nil)
         withAnimation(.easeInOut(duration: 0.3)) { isSearching = true }
         let startedAt = Date()
         Task {
@@ -349,8 +389,7 @@ struct JazyView: View {
                         return
                     }
                     guard !turn.items.isEmpty else {
-                        withAnimation(.easeInOut(duration: 0.3)) { isSearching = false }
-                        errorMessage = "Nothing on this shelf — try dropping a word"
+                        fail(.empty)
                         return
                     }
                     matches = turn.items
@@ -364,15 +403,27 @@ struct JazyView: View {
             } catch {
                 await holdPullingPage(since: startedAt)
                 await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.3)) { isSearching = false }
-                    if case .subscriptionRequired = error as? APIError {
-                        withAnimation(.easeInOut(duration: 0.2)) { showPaywall = true }
-                        return
+                    switch error as? APIError {
+                    case .subscriptionRequired:
+                        withAnimation(.easeInOut(duration: 0.3)) { isSearching = false }
+                        showPaywall = true
+                    case .transport:
+                        fail(.offline)
+                    case .decoding, .invalidResponse, nil:
+                        fail(.jammed("Shelf jammed — try again"))
+                    case let apiError?:
+                        fail(.jammed(apiError.errorDescription ?? "Shelf jammed — try again"))
                     }
-                    errorMessage = (error as? APIError)?.errorDescription ?? "Shelf jammed — try again"
                 }
             }
         }
+    }
+
+    private func fail(_ f: Failure) {
+        withAnimation(.easeInOut(duration: 0.3)) { isSearching = false }
+        failure = f
+        failureCount += 1
+        AccessibilityNotification.Announcement(f.text).post()
     }
 
     private func holdPullingPage(since startedAt: Date) async {
@@ -386,221 +437,334 @@ struct JazyView: View {
 
 /// The wait, as a machine at work rather than a thinking indicator: the shelf
 /// runs past under a fixed reading rule, and the log says what is actually
-/// happening. No skeleton covers, no "weighing the vibe…".
+/// happening. No close button; it is never long.
 private struct JazyPullingView: View {
     let query: String
+    let context: (label: String, value: String)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lines = 0
+    @State private var flags = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    MonoLabel(text: "Pulling the shelf", size: 10, tracking: 2.4,
-                              color: SK.ink, weight: .semibold)
+                    Text("Pulling the shelf").foregroundStyle(Color.ink)
                     Spacer()
-                    MonoLabel(text: "02 / pull", size: 9.5, tracking: 1.8, color: SK.faint)
+                    Text("02 / pull").foregroundStyle(Color.muted)
                 }
-                Rectangle().fill(SK.ink).frame(height: 2).padding(.top, 14)
+                .cw(.label)
+                .padding(.top, 16)
+
+                Rectangle().fill(Color.line).frame(height: 1).padding(.top, 14)
 
                 HStack(spacing: 11) {
                     PaperBoxdMark()
-                        .fill(SK.ink, style: FillStyle(eoFill: true))
+                        .fill(Color.ink, style: FillStyle(eoFill: true))
                         .frame(width: 25, height: 18)
+                        .accessibilityHidden(true)
                     Text("“\(query)”")
-                        .font(PB.serifItalic(15))
-                        .foregroundStyle(SK.ink)
+                        .font(.geist(15, relativeTo: .subheadline))
+                        .foregroundStyle(Color.ink2)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 11)
-                .background(SK.panel)
-                .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
+                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+                .padding(.top, 14)
+
+                if let context {
+                    HStack(spacing: 8) {
+                        Text(context.label).cw(.label).foregroundStyle(Color.muted)
+                        Text(context.value)
+                            .font(.geist(12, .semibold, relativeTo: .caption))
+                            .foregroundStyle(Color.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 9)
+                            .frame(minHeight: 24)
+                            .background(Color.surface2, in: Capsule())
+                    }
+                    .padding(.top, 10)
+                }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .padding(.horizontal, CW.gutter)
 
-            JazyShelfWall(running: true)
+            JazyShelfWall(moving: !reduceMotion, reading: true)
                 .frame(height: 246)
-                .padding(.top, 26)
+                .padding(.top, 14)
 
-            log.padding(.horizontal, 20).padding(.top, 22)
+            log
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 18)
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(JazyShelfWall.flaggedCount)")
-                    .font(PB.mono(30, .medium))
-                    .foregroundStyle(SK.ink)
-                MonoLabel(text: "spines flagged", size: 9.5, tracking: 2, color: SK.sub)
-                Spacer()
+                Text("\(flags)")
+                    .font(.geistMono(30, .medium, relativeTo: .title))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(Color.ink)
+                Text("spines flagged").cw(.label).foregroundStyle(Color.muted)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
+            .accessibilityElement(children: .combine)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 18)
 
             Spacer(minLength: 0)
 
-            ScanMarquee(text: "Pulling —")
+            JazyMarquee(text: "Pulling —")
                 .padding(.bottom, 8)
+        }
+        // The board's replay: log lines at 0.25 / 0.6 / 0.95 s (200 ms apart
+        // under reduced motion), flags counting up every 0.23 s.
+        .task {
+            let gaps = reduceMotion ? [0.25, 0.2, 0.2] : [0.25, 0.35, 0.35]
+            for (i, gap) in gaps.enumerated() {
+                try? await Task.sleep(for: .seconds(gap))
+                withAnimation(.cwOut(reduceMotion ? CW.d2 : CW.d3)) { lines = i + 1 }
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.3))
+            for k in 1...JazyShelfWall.flaggedCount {
+                try? await Task.sleep(for: .seconds(0.23))
+                withAnimation(.cwOut(CW.d2)) { flags = k }
+            }
         }
     }
 
     private var log: some View {
-        VStack(spacing: 0) {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "Log", size: 9, tracking: 1.8, color: SK.sub)
+                Text("Log")
                 Spacer()
-                MonoLabel(text: "live", size: 9, tracking: 1.8, color: SK.faint)
+                Text("live")
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .overlay(alignment: .bottom) { Rectangle().fill(SK.ink).frame(height: 2) }
+            .cw(.label)
+            .foregroundStyle(Color.muted)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
 
-            VStack(alignment: .leading, spacing: 4) {
-                logLine("> embedding query", color: SK.faint)
-                logLine("> reading the shelves", color: SK.sub)
-                logLine("> scoring pace · tone · length", color: SK.ink, caret: true)
+            Rectangle().fill(Color.line).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 5) {
+                if lines >= 1 { logLine("> embedding query", Color.muted) }
+                if lines >= 2 { logLine("> reading the shelves", Color.ink2) }
+                if lines >= 3 { logLine("> scoring pace · tone · length", Color.ink, caret: true) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 11)
-            .padding(.top, 11)
-            .padding(.bottom, 13)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading)
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 14)
         }
-        .background(SK.panel)
-        .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
+        .background(Color.surface, in: shape)
+        .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
     }
 
-    private func logLine(_ text: String, color: Color, caret: Bool = false) -> some View {
+    private func logLine(_ text: String, _ color: Color, caret: Bool = false) -> some View {
         HStack(spacing: 3) {
-            Text(text).font(PB.mono(11)).foregroundStyle(color)
-            if caret { Rectangle().fill(SK.ink).frame(width: 7, height: 12) }
+            Text(text)
+                .font(.geistMono(12, relativeTo: .caption))
+                .foregroundStyle(color)
+            if caret { BlockCaret() }
         }
+        .transition(.opacity)
+    }
+}
+
+/// The log's block caret, blinking on a 1.06 s step; still under reduced motion.
+struct BlockCaret: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.53)) { timeline in
+            let on = reduceMotion || Int(timeline.date.timeIntervalSinceReferenceDate / 0.53) % 2 == 0
+            Rectangle().fill(Color.ink).frame(width: 7, height: 13).opacity(on ? 1 : 0)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// "Pulling —" running along the bottom edge between hairlines, a 16 s loop.
+private struct JazyMarquee: View {
+    let text: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var cellWidth: CGFloat = 1
+
+    var body: some View {
+        // The text rides in an overlay so its width never widens the screen.
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: 38)
+            .overlay(alignment: .leading) {
+                TimelineView(.animation(paused: reduceMotion)) { timeline in
+                    let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 16) / 16
+                    HStack(spacing: 0) { cell; cell }
+                        .offset(x: -CGFloat(phase) * cellWidth)
+                }
+            }
+            .clipped()
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
+        .accessibilityHidden(true)
+    }
+
+    private var cell: some View {
+        Text(String(repeating: text.uppercased() + " ", count: 8))
+            .font(.geistMono(12, .medium))
+            .tracking(3.1)
+            .foregroundStyle(Color.ink2)
+            .lineLimit(1)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cellWidth = max(1, $0) }
     }
 }
 
 // MARK: - The shelf
 
-/// Two ranks of spines running at different speeds. The speed difference is the
+/// Two ranks of spines running at different speeds. The speed gap is the
 /// whole effect — it reads as a deep shelf being gone through, not a strip
 /// sliding sideways. Nothing here loads: it is geometry, so the wait costs
 /// nothing and cannot itself be slow.
 struct JazyShelfWall: View {
-    /// False on the entry screen — the same wall, parked.
-    var running: Bool = true
-
-    private struct Spine {
-        let width: CGFloat, height: CGFloat, color: Color, flagged: Bool
-    }
+    /// False on the label screen (parked) and under reduced motion.
+    var moving: Bool = true
+    /// The reading rule and the flagged spines; off when parked.
+    var reading: Bool = true
 
     private struct Rank {
-        let spines: [Spine]
-        /// Points per second. Fast enough to read as a lot of books going by.
-        let speed: CGFloat
+        let spines: [CoverMath.Spine]
+        /// Points per second.
+        let speed: Double
         let opacity: Double
-        /// How far above the shelf board this rank stands.
-        let lift: CGFloat
-        let border: CGFloat
+        /// Distance from the bottom edge to where this rank stands.
+        let base: CGFloat
 
-        var cellWidth: CGFloat { spines.reduce(0) { $0 + $1.width } }
+        var cellWidth: Double { spines.reduce(0) { $0 + $1.width } }
     }
 
-    static let flaggedCount = 5
+    /// Spine colours: the typeset cover palette.
+    static let palette = CoverMath.fallbackHex.map { Color(rgb: $0) }
 
-    /// Deterministic — the shelf is the same shelf every time it opens.
-    private static func rank(count: Int,
-                             widths: ClosedRange<CGFloat>,
-                             heights: ClosedRange<CGFloat>,
-                             flagEvery: Int?,
-                             seed: UInt64) -> [Spine] {
-        var state = seed
-        func next(_ range: ClosedRange<CGFloat>) -> CGFloat {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            let unit = CGFloat((state >> 33) % 1000) / 1000
-            return (range.lowerBound + unit * (range.upperBound - range.lowerBound)).rounded()
-        }
-        return (0..<count).map { i in
-            Spine(width: next(widths),
-                  height: next(heights),
-                  color: SK.spines[i % SK.spines.count],
-                  flagged: flagEvery.map { i % $0 == 1 } ?? false)
-        }
-    }
-
+    // Same seeds as the board, so it is the same shelf every time it opens.
     private static let near = Rank(
-        spines: rank(count: 26, widths: 14...36, heights: 150...220, flagEvery: 5, seed: 20260905),
-        speed: 150, opacity: 1, lift: 0, border: 2
+        spines: CoverMath.spines(count: 26, widths: 14...36, heights: 150...220, flagEvery: 5, seed: 20260905),
+        speed: 150, opacity: 1, base: 13
     )
     private static let far = Rank(
-        spines: rank(count: 30, widths: 10...22, heights: 92...138, flagEvery: nil, seed: 77),
-        speed: 46, opacity: 0.28, lift: 30, border: 1.5
+        spines: CoverMath.spines(count: 30, widths: 10...22, heights: 92...138, flagEvery: nil, seed: 77),
+        speed: 46, opacity: 0.28, base: 43
     )
 
+    static let flaggedCount = near.spines.filter(\.flagged).count
+
     var body: some View {
-        TimelineView(.animation(paused: !running)) { timeline in
+        TimelineView(.animation(paused: !moving)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 draw(Self.far, in: ctx, size: size, t: t)
                 draw(Self.near, in: ctx, size: size, t: t)
+                // The shelf board under both ranks.
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: size.height - 13, width: size.width, height: 3), cornerRadius: 2),
+                         with: .color(Color.ink))
             }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(SK.ink).frame(height: 3).padding(.bottom, 13)
-            }
-            .overlay(alignment: .top) { if running { readingRule } }
-            .overlay(alignment: .leading) { edgeFade(.leading) }
-            .overlay(alignment: .trailing) { edgeFade(.trailing) }
-            .clipped()
         }
+        .overlay(alignment: .top) { if reading { readingRule } }
+        .overlay(alignment: .leading) { edgeFade(.leading) }
+        .overlay(alignment: .trailing) { edgeFade(.trailing) }
+        .clipped()
+        .accessibilityHidden(true)
     }
 
-    /// The shelf moves; the scanner does not.
+    /// The shelf moves; the reader does not.
     private var readingRule: some View {
-        ZStack(alignment: .topTrailing) {
-            Rectangle().fill(SK.accent)
-                .frame(height: 3)
-                .padding(.top, 104)
-            MonoLabel(text: "reading", size: 9, tracking: 1.6, color: SK.panel)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(SK.accent)
-                .padding(.top, 82)
-        }
+        Rectangle()
+            .fill(Color.ink)
+            .frame(height: 2)
+            .overlay(alignment: .bottomTrailing) {
+                Text("reading")
+                    .font(.geistMono(10, .medium))
+                    .tracking(1.2)
+                    .textCase(.uppercase)
+                    .foregroundStyle(Color.onInk)
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .padding(.top, 3)
+                    .padding(.bottom, 2)
+                    .background(Color.ink, in: UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
+                    .offset(y: -2)
+                    .padding(.trailing, 48)
+            }
+            .padding(.top, 104)
     }
 
     private func edgeFade(_ edge: HorizontalAlignment) -> some View {
-        LinearGradient(colors: [SK.bg, SK.bg.opacity(0)],
+        LinearGradient(colors: [Color.paper, Color.paper.opacity(0)],
                        startPoint: edge == .leading ? .leading : .trailing,
                        endPoint: edge == .leading ? .trailing : .leading)
             .frame(width: 40)
     }
 
     private func draw(_ rank: Rank, in ctx: GraphicsContext, size: CGSize, t: TimeInterval) {
-        let base = size.height - 13 - rank.lift
-        // Rank opacity rides on the colours rather than the shared context, so
-        // the near rank can't inherit the far rank's fade.
-        let a = rank.opacity
-        // One cell scrolls fully out, then repeats — so the loop has no seam.
-        var x = -CGFloat((t * Double(rank.speed)).truncatingRemainder(dividingBy: Double(rank.cellWidth)))
-        while x < size.width {
-            for spine in rank.spines {
-                defer { x += spine.width }
-                guard x + spine.width > 0, x < size.width else { continue }
+        var ctx = ctx
+        ctx.opacity = rank.opacity
+        // One layer per rank, so a spine and its bands fade together.
+        ctx.drawLayer { layer in
+            let base = size.height - rank.base
+            // One cell scrolls fully out, then repeats — so the loop has no seam.
+            var x = -CGFloat((t * rank.speed).truncatingRemainder(dividingBy: rank.cellWidth))
+            while x < size.width {
+                for spine in rank.spines {
+                    let w = CGFloat(spine.width), h = CGFloat(spine.height)
+                    defer { x += w }
+                    guard x + w > 0, x < size.width else { continue }
 
-                let rect = CGRect(x: x, y: base - spine.height, width: spine.width, height: spine.height)
-                ctx.fill(Path(rect), with: .color(spine.color.opacity(a)))
-                ctx.stroke(Path(rect), with: .color(SK.ink.opacity(a)), lineWidth: rank.border)
-
-                // Head and tail bands — what makes a coloured bar read as a spine.
-                for inset in [CGFloat(13), spine.height - 17] {
-                    ctx.fill(Path(CGRect(x: rect.minX, y: rect.minY + inset,
-                                         width: rect.width, height: 1)),
-                             with: .color(.white.opacity(0.24 * a)))
-                }
-
-                if spine.flagged {
-                    ctx.stroke(Path(rect.insetBy(dx: 1.5, dy: 1.5)),
-                               with: .color(SK.accent.opacity(a)), lineWidth: 3)
-                    ctx.fill(Path(CGRect(x: rect.midX - 3.5, y: rect.minY - 9, width: 7, height: 7)),
-                             with: .color(SK.accent.opacity(a)))
+                    let flagged = reading && spine.flagged
+                    let rect = CGRect(x: x, y: base - h - (flagged ? 6 : 0), width: w, height: h)
+                    let shape = Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: 2, topTrailing: 2))
+                    layer.fill(shape, with: .color(Self.palette[spine.colour]))
+                    // A soft inner edge, then head and tail bands — what makes
+                    // a coloured bar read as a spine.
+                    layer.fill(shape, with: .linearGradient(Gradient(colors: [.white.opacity(0.12), .black.opacity(0.14)]),
+                                                            startPoint: CGPoint(x: rect.minX, y: 0),
+                                                            endPoint: CGPoint(x: rect.maxX, y: 0)))
+                    for y in [rect.minY + 13, rect.maxY - 17] {
+                        layer.fill(Path(CGRect(x: rect.minX, y: y, width: w, height: 1)), with: .color(.white.opacity(0.24)))
+                    }
+                    if flagged {
+                        layer.fill(Path(roundedRect: CGRect(x: rect.midX - 4, y: rect.minY - 13, width: 8, height: 8), cornerRadius: 2),
+                                   with: .color(Color.ink))
+                    }
                 }
             }
         }
+    }
+}
+
+/// One spine off the shelf, for the deck's neighbours and the end of the shelf.
+struct JazySpine: View {
+    let colour: Int
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2)
+        shape
+            .fill(JazyShelfWall.palette[colour % JazyShelfWall.palette.count])
+            .overlay(LinearGradient(colors: [.white.opacity(0.12), .black.opacity(0.14)], startPoint: .leading, endPoint: .trailing))
+            .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.24)).frame(height: 1).padding(.top, 13) }
+            .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.24)).frame(height: 1).padding(.bottom, 16) }
+            .clipShape(shape)
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Pip draws on a fixed 40×44 canvas; this scales him to `width`.
+    func pipSized(_ width: CGFloat) -> some View {
+        scaleEffect(width / 40).frame(width: width, height: width * 1.1)
     }
 }
 

@@ -10,14 +10,15 @@ final class WrappedViewModel: ObservableObject {
     /// nil asks the backend for the current month.
     private let month: String?
 
-    init(month: String? = nil) {
+    init(month: String? = nil, preloaded: Wrapped? = nil) {
         self.month = month
+        wrapped = preloaded
     }
 
     var hasStory: Bool { wrapped?.hasData == true }
 
     func load() async {
-        guard !isLoading else { return }
+        guard !isLoading, wrapped == nil || errorMessage != nil else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }

@@ -82,13 +82,9 @@ struct SmartTBRView: View {
                 .padding(.bottom, 40)
             }
         }
-        .preferredColorScheme(.light)
-        .overlay {
-            if showPaywall {
-                PlusPaywallView(feature: .taste, onUnlocked: { showPaywall = false; Task { await load() } },
-                                onDismiss: { showPaywall = false; dismiss() })
-                    .transition(.opacity)
-            }
+        .sheet(isPresented: $showPaywall) {
+            PlusPaywallView(feature: .taste, onUnlocked: { showPaywall = false; Task { await load() } },
+                            onDismiss: { showPaywall = false; dismiss() })
         }
         .fullScreenCover(item: $openBook) { open in
             NavigationStack {

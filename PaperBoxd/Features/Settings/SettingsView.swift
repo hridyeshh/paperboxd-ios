@@ -1,16 +1,13 @@
 import SwiftUI
 
-/// Settings screen, presented as a sheet from the profile header's hamburger.
+/// Settings (AppSettings 01–02, 07): a native grouped `Form` on paper, rows on
+/// surface with icon tiles, values in mono. Presented as a sheet from the
+/// profile.
 ///
-/// Brutalist paper aesthetic (see `BrutalKit`): every section is a hard 2pt ink
-/// frame with an offset shadow on `BK.paper`, matching `ReadingHeatmapView` and
-/// the profile's brutal pill buttons. The palette is monochrome — paper, ink,
-/// muted, and `BK.paper2` for chips — so rank reads from fill and pattern, not
-/// hue: destructive controls are hazard-hatched rather than red.
-///
-/// Sign out routes through `onSignOut` (wired to `AppState.signOut()` by the
-/// presenter). Account deletion calls `DELETE /api/v1/users/me`. "Free Scans
-/// Remaining" reads the live quota persisted after each scan.
+/// Sign out asks first, then routes through `onSignOut` (wired to
+/// `AppState.signOut()` by the presenter). Account deletion calls
+/// `DELETE /api/v1/users/me`. "Free scans remaining" reads the live quota
+/// persisted after each scan.
 struct SettingsView: View {
     let profile: UserProfile
     var onSignOut: () -> Void
@@ -22,190 +19,98 @@ struct SettingsView: View {
     @AppStorage("pb_scans_remaining") private var scansRemaining: Int = 3
     @AppStorage("pb_scans_unlimited") private var scansUnlimited = false
     @State private var showDeleteSheet = false
+    @State private var showImport = false
     @State private var showRateAlert = false
+    @State private var showSignOut = false
     @State private var shareItem: ShareItem?
-    @State private var isPublic = true
+    @State private var isPublic: Bool
     @State private var followRequests: [FollowRequestUser] = []
+
+    init(profile: UserProfile, onSignOut: @escaping () -> Void, onCreateFusion: (() -> Void)? = nil) {
+        self.profile = profile
+        self.onSignOut = onSignOut
+        self.onCreateFusion = onCreateFusion
+        _isPublic = State(initialValue: profile.isPublic)
+    }
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                BK.paper.ignoresSafeArea()
-
-                VStack(spacing: 0) {
-                    header
-
-                    ScrollView {
-                        VStack(spacing: 24) {
-                            if onCreateFusion != nil { fusionSection }
-                            privacySection
-                            accountSection
-                            scanSection
-                            dataSection
-                            discoverSection
-                            aboutSection
-                            signOutButton
-                            dangerZone
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 24)
-                        .padding(.bottom, 44)
-                    }
+            Form {
+                Group {
+                    privacySection
+                    accountSection
+                    scanSection
+                    if onCreateFusion != nil { fusionSection }
+                    dataSection
+                    discoverSection
+                    aboutSection
+                    leaveSection
+                }
+                .listRowBackground(Color.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.paper)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .task { if !isPublic { await loadFollowRequests() } }
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
                     .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showImport) {
+                GoodreadsImportView()
+                    .presentationDetents([.large])
+                    .presentationBackground(Color.surface)
             }
             .sheet(isPresented: $showDeleteSheet) {
                 DeleteAccountSheet(onDeleted: onSignOut)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.hidden)
+                    .presentationBackground(Color.surface)
             }
-            .alert("Rate PaperBoxd", isPresented: $showRateAlert) {
+            .alert("Rate Paperboxd", isPresented: $showRateAlert) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text("We'll enable ratings once we're live on the App Store. Thank you for your support!")
             }
-        }
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
-    }
-
-    // MARK: - Header (grabber + serif title + Done chip)
-
-    private var header: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(BK.ink)
-                .frame(width: 44, height: 4)
-                .padding(.top, 9)
-                .padding(.bottom, 7)
-
-            HStack {
-                Color.clear.frame(width: 62, height: 1)
-                Spacer()
-                Text("Settings")
-                    .font(PB.serif(19))
-                    .foregroundStyle(BK.ink)
-                Spacer()
-                Button { dismiss() } label: {
-                    Text("DONE")
-                        .font(PB.mono(12, .medium))
-                        .tracking(0.5)
-                        .foregroundStyle(BK.paper)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(BrutalButtonStyle(fill: BK.ink, borderWidth: 2, offset: 3))
-                .frame(width: 62, alignment: .trailing)
+            .alert("Sign out of Paperboxd?", isPresented: $showSignOut) {
+                Button("Cancel", role: .cancel) {}
+                Button("Sign out", role: .destructive, action: onSignOut)
+            } message: {
+                Text("Your shelves stay saved. Sign in again any time.")
             }
-            .frame(height: 50)
-            .padding(.horizontal, 20)
         }
-        .background(alignment: .bottom) { Rectangle().fill(BK.ink).frame(height: 2) }
+        .tint(Color.ink)
+        .presentationBackground(Color.paper)
     }
 
-    // MARK: - Fusion
-
-    private var fusionSection: some View {
-        SettingsSection(title: "Fusion") {
-            Button { onCreateFusion?() } label: {
-                SettingsRow(icon: "circle.lefthalf.filled", label: "Create a Fusion")
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    // MARK: - Private profile
+    // MARK: - Privacy
 
     private var privacySection: some View {
-        SettingsSection(title: "Privacy") {
-            HStack(spacing: 12) {
-                Image(systemName: "lock")
-                    .font(.system(size: 16, weight: .regular))
-                    .frame(width: 22)
-                    .foregroundStyle(BK.ink)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Private account")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(BK.ink)
-                    Text(isPublic
-                         ? "Anyone can see your shelves, thoughts and lists."
-                         : "Only followers you approve can see your shelves.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(BK.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                BrutalSwitch(isOn: !isPublic) { setPublic(!$0) }
+        Section {
+            Toggle(isOn: Binding(get: { !isPublic }, set: { setPublic(!$0) })) {
+                SettingsLabel(icon: "lock", title: "Private account",
+                              subtitle: isPublic
+                                ? "Anyone can see your shelves, thoughts and lists."
+                                : "Only followers you approve can see your shelves.")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-
             // Only meaningful while private; going public auto-accepts everyone
             // who was waiting, so the list empties itself.
-            if !isPublic && !followRequests.isEmpty {
-                Rectangle().fill(BK.ink).frame(height: 2)
-
-                Text(followRequests.count == 1 ? "1 FOLLOW REQUEST" : "\(followRequests.count) FOLLOW REQUESTS")
-                    .font(PB.mono(9.5, .medium))
-                    .tracking(1.8)
-                    .foregroundStyle(BK.paper)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 7)
-                    .background(BK.ink)
-
-                ForEach(followRequests) { request in
-                    Rectangle().fill(BK.ink.opacity(0.16)).frame(height: 1)
-                    followRequestRow(request)
+            if !isPublic {
+                NavigationLink {
+                    FollowRequestsView(requests: $followRequests, respond: respond)
+                } label: {
+                    SettingsLabel(icon: "person.2", title: "Follow requests") {
+                        if !followRequests.isEmpty { CountBadge(count: followRequests.count) }
+                    }
                 }
             }
-        }
-        .task {
-            isPublic = profile.isPublic
-            if !profile.isPublic { await loadFollowRequests() }
-        }
-    }
-
-    private func followRequestRow(_ request: FollowRequestUser) -> some View {
-        HStack(spacing: 11) {
-            Rectangle()
-                .fill(LinearGradient(colors: [BK.muted, BK.ink],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 32, height: 32)
-                .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.name.isEmpty ? request.username : request.name)
-                    .font(.system(size: 14))
-                    .foregroundStyle(BK.ink)
-                Text("@\(request.username)")
-                    .font(PB.mono(11))
-                    .foregroundStyle(BK.muted)
-            }
-            Spacer(minLength: 8)
-
-            Button { respond(to: request.username, accept: true) } label: {
-                Text("Confirm")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(BK.paper)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-            }
-            .buttonStyle(BrutalButtonStyle(fill: BK.ink, borderWidth: 2, offset: 2))
-
-            Button { respond(to: request.username, accept: false) } label: {
-                Text("Decline")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(BK.ink)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-            }
-            .buttonStyle(BrutalButtonStyle(fill: BK.paper, borderWidth: 2, offset: 2))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        } header: { SettingsHeader("Privacy") }
     }
 
     private func setPublic(_ newValue: Bool) {
@@ -239,242 +144,281 @@ struct SettingsView: View {
         followRequests = response?.requests ?? []
     }
 
-    private func respond(to username: String, accept: Bool) {
-        Task {
-            let path = Endpoints.followRequest(username: username)
-            do {
-                if accept {
-                    let _: FollowResponse = try await APIClient.shared.request(
-                        path: path, method: .post, requiresAuth: true
-                    )
-                } else {
-                    let _: Empty = try await APIClient.shared.request(
-                        path: path, method: .delete, requiresAuth: true
-                    )
-                }
-                followRequests.removeAll { $0.username == username }
-            } catch {
-                // Leave the row in place; the next open re-fetches the truth.
+    /// Confirms or declines one request; the list view removes the row.
+    private func respond(to username: String, accept: Bool) async -> Bool {
+        let path = Endpoints.followRequest(username: username)
+        do {
+            if accept {
+                let _: FollowResponse = try await APIClient.shared.request(path: path, method: .post, requiresAuth: true)
+            } else {
+                let _: Empty = try await APIClient.shared.request(path: path, method: .delete, requiresAuth: true)
             }
+            return true
+        } catch {
+            // Leave the row in place; the next open re-fetches the truth.
+            return false
         }
     }
 
-    // MARK: - Section 1: Account
+    // MARK: - Account, Scan & Know, Fusion
 
     private var accountSection: some View {
-        SettingsSection(title: "Account") {
+        Section {
             NavigationLink {
                 ChangePasswordView(email: appState.currentUser?.email)
             } label: {
-                SettingsRow(icon: "lock", label: "Change Password")
+                SettingsLabel(icon: "key", title: "Reset your password",
+                              subtitle: "No in-app change · reset by email")
             }
-            .buttonStyle(.plain)
-        }
+        } header: { SettingsHeader("Account") }
     }
-
-    // MARK: - Section 2: Scan & Know
 
     private var scanSection: some View {
-        SettingsSection(title: "Scan & Know") {
-            SettingsRow(icon: "barcode.viewfinder", label: "Free Scans Remaining") {
-                Text(scansUnlimited ? "UNLIMITED" : (scansRemaining == 0 ? "NONE LEFT" : "\(scansRemaining) LEFT"))
-                    .font(PB.mono(12, .medium))
-                    .foregroundStyle(BK.ink)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(BK.paper2)
-                    .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
+        Section {
+            SettingsLabel(icon: "barcode.viewfinder", title: "Free scans remaining") {
+                SettingsValue(scansUnlimited ? "Unlimited" : (scansRemaining == 0 ? "None left" : "\(scansRemaining) left"))
             }
-        }
+        } header: { SettingsHeader("Scan & Know") }
     }
 
-    // MARK: - Section 3: Your Data
+    private var fusionSection: some View {
+        Section {
+            Button { onCreateFusion?() } label: {
+                SettingsLabel(icon: "circle.lefthalf.filled", title: "Create a Fusion") { RowChevron() }
+            }
+        } header: { SettingsHeader("Fusion") }
+    }
+
+    // MARK: - Your data, Discover
 
     private var dataSection: some View {
-        SettingsSection(title: "Your Data") {
-            NavigationLink {
-                GoodreadsImportView()
-            } label: {
-                SettingsRow(icon: "square.and.arrow.down", label: "Import from Goodreads")
+        Section {
+            Button { showImport = true } label: {
+                SettingsLabel(icon: "square.and.arrow.down", title: "Import from Goodreads") { RowChevron() }
             }
-            .buttonStyle(.plain)
-        }
+        } header: { SettingsHeader("Your data") }
     }
 
-    // MARK: - Section 4: Discover
-
     private var discoverSection: some View {
-        SettingsSection(title: "Discover") {
+        Section {
             Button {
-                if let url = URL(string: "https://paperboxd.in") {
-                    shareItem = ShareItem(url: url)
-                }
+                if let url = URL(string: "https://paperboxd.in") { shareItem = ShareItem(url: url) }
             } label: {
-                SettingsRow(icon: "person.badge.plus", label: "Invite Friends")
+                SettingsLabel(icon: "person.badge.plus", title: "Invite friends") { RowChevron() }
             }
-            .buttonStyle(.plain)
-
-            Rectangle().fill(BK.ink.opacity(0.16)).frame(height: 1)
-
             Button {
                 // TODO: Replace with SKStoreReviewController after App Store submission
                 showRateAlert = true
             } label: {
-                SettingsRow(icon: "star.fill", label: "Rate PaperBoxd")
+                SettingsLabel(icon: "star", title: "Rate Paperboxd") { RowChevron() }
             }
-            .buttonStyle(.plain)
-        }
+        } header: { SettingsHeader("Discover") }
     }
 
-    // MARK: - Section 5: About
+    // MARK: - About
 
     private var aboutSection: some View {
-        SettingsSection(title: "About") {
-            NavigationLink {
-                LegalView(content: .privacyPolicy)
-            } label: {
-                SettingsRow(icon: "hand.raised", label: "Privacy Policy")
+        Section {
+            NavigationLink { LegalView(content: .privacyPolicy) } label: {
+                SettingsLabel(icon: "info.circle", title: "Privacy Policy")
             }
-            .buttonStyle(.plain)
-
-            Rectangle().fill(BK.ink.opacity(0.16)).frame(height: 1)
-
-            NavigationLink {
-                LegalView(content: .termsOfService)
-            } label: {
-                SettingsRow(icon: "doc.text", label: "Terms of Service")
+            NavigationLink { LegalView(content: .termsOfService) } label: {
+                SettingsLabel(icon: "book", title: "Terms of Service")
             }
-            .buttonStyle(.plain)
-
-            Rectangle().fill(BK.ink.opacity(0.16)).frame(height: 1)
-
-            SettingsRow(icon: "info.circle", label: "Version") {
-                Text(Bundle.main.appVersionString)
-                    .font(PB.mono(12))
-                    .foregroundStyle(BK.muted)
+            NavigationLink { FontLicensesView() } label: {
+                SettingsLabel(icon: "textformat", title: "Font licences")
             }
-        }
+            SettingsLabel(icon: "globe", title: "Version") {
+                SettingsValue(Bundle.main.appVersionString)
+            }
+        } header: { SettingsHeader("About") }
     }
 
-    // MARK: - Section 6: Sign Out
+    // MARK: - Sign out, Delete account
 
-    private var signOutButton: some View {
-        Button(action: onSignOut) {
-            Text("SIGN OUT")
-                .font(PB.mono(13, .medium))
-                .tracking(1.4)
-                .foregroundStyle(BK.paper)
-                .frame(maxWidth: .infinity, minHeight: 50)
-        }
-        .buttonStyle(BrutalButtonStyle(fill: BK.ink, borderWidth: 2, offset: 5))
-        .padding(.top, 8)
-    }
-
-    // MARK: - Section 7: Danger Zone
-
-    /// Hatched rather than red — the palette is monochrome, so the hazard reads
-    /// from the stripe pattern.
-    private var dangerZone: some View {
-        VStack(alignment: .leading, spacing: 9) {
+    private var leaveSection: some View {
+        Section {
+            Button { showSignOut = true } label: {
+                SettingsLabel(icon: "rectangle.portrait.and.arrow.right", title: "Sign out")
+            }
             Button { showDeleteSheet = true } label: {
-                Text("DELETE ACCOUNT")
-                    .font(PB.mono(12, .medium))
-                    .tracking(1.2)
-                    .foregroundStyle(BK.ink)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(HatchFill(ink: BK.paper, stripe: BK.paper2, period: 14))
+                SettingsLabel(icon: "trash", title: "Delete account", tone: .danger)
             }
-            .buttonStyle(BrutalButtonStyle(fill: .clear, borderWidth: 2, offset: 5))
-        }
-    }
-
-    private func sectionEyebrow(_ title: String) -> some View {
-        HStack(spacing: 8) {
-            Rectangle().fill(BK.ink).frame(width: 7, height: 7)
-            Eyebrow(text: title, color: BK.ink)
+        } footer: {
+            if let email = appState.currentUser?.email, !email.isEmpty {
+                Text("Signed in as \(email)")
+                    .font(.geist(13, relativeTo: .footnote))
+                    .foregroundStyle(Color.muted)
+                    .padding(.top, 6)
+            }
         }
     }
 }
 
-// MARK: - Section plate
+// MARK: - Row parts
 
-/// Eyebrow + a hard ink plate holding the section's rows.
-struct SettingsSection<Content: View>: View {
+/// A section header: mono label, muted.
+private struct SettingsHeader: View {
     let title: String
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Rectangle().fill(BK.ink).frame(width: 7, height: 7)
-                Eyebrow(text: title, color: BK.ink)
-            }
-            VStack(spacing: 0) { content }
-                .brutalPlate()
-        }
-    }
+    init(_ title: String) { self.title = title }
+    var body: some View { Text(title).cw(.label).foregroundStyle(Color.muted) }
 }
 
-// MARK: - Reusable row
-
-/// Icon + label, with either a trailing accessory or the default "→" affordance.
-struct SettingsRow<Accessory: View>: View {
+/// Icon tile, title (+ optional sub-line) and a trailing accessory.
+private struct SettingsLabel<Trailing: View>: View {
     let icon: String
-    let label: String
-    @ViewBuilder var accessory: Accessory
+    let title: String
+    var subtitle: String? = nil
+    var tone: Color = .ink
+    @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .regular))
-                .frame(width: 22)
-                .foregroundStyle(BK.ink)
-            Text(label)
-                .font(.system(size: 15))
-                .foregroundStyle(BK.ink)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(tone)
+                .frame(width: 30, height: 30)
+                .background(Color.surface2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.geist(16, relativeTo: .body))
+                    .foregroundStyle(tone)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer(minLength: 8)
-            accessory
+            trailing
         }
-        .padding(.horizontal, 16)
-        .frame(height: 54)
+        .padding(.vertical, 3)
         .contentShape(Rectangle())
     }
 }
 
-extension SettingsRow where Accessory == Text {
-    /// Default row: the mono arrow standing in for the list chevron.
-    init(icon: String, label: String) {
-        self.icon = icon
-        self.label = label
-        self.accessory = Text("→").font(PB.mono(15)).foregroundStyle(BK.ink)
+extension SettingsLabel where Trailing == EmptyView {
+    init(icon: String, title: String, subtitle: String? = nil, tone: Color = .ink) {
+        self.init(icon: icon, title: title, subtitle: subtitle, tone: tone) { EmptyView() }
     }
 }
 
-// MARK: - Square switch
+/// The value on the right of a row, in mono.
+private struct SettingsValue: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text)
+            .font(.geistMono(13, .medium, relativeTo: .footnote))
+            .foregroundStyle(Color.muted)
+            .lineLimit(1)
+    }
+}
 
-/// Hard-edged twin of `Toggle` — a 52×30 ink frame whose knob steps across.
-struct BrutalSwitch: View {
-    let isOn: Bool
-    let onChange: (Bool) -> Void
+/// The list chevron for rows that open a sheet (NavigationLink draws its own).
+private struct RowChevron: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 03 Follow requests
+
+/// Requests for a private account: Confirm or Decline in place; a confirmed
+/// row says so and fades out.
+struct FollowRequestsView: View {
+    @Binding var requests: [FollowRequestUser]
+    let respond: (_ username: String, _ accept: Bool) async -> Bool
+
+    @State private var confirmed: Set<String> = []
+    @State private var busy: Set<String> = []
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Button { onChange(!isOn) } label: {
-            Rectangle()
-                .fill(isOn ? BK.ink : BK.paper)
-                .frame(width: 52, height: 30)
-                .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
-                .overlay(alignment: isOn ? .trailing : .leading) {
-                    Rectangle()
-                        .fill(isOn ? BK.paper : BK.ink)
-                        .frame(width: 22, height: 22)
-                        .padding(.horizontal, 2)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                let pending = requests.count - confirmed.count
+                if requests.isEmpty {
+                    Text("No follow requests right now.")
+                        .cw(.callout)
+                        .foregroundStyle(Color.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 80)
+                } else if pending > 0 {
+                    Text(pending == 1 ? "1 follow request" : "\(pending) follow requests")
+                        .cw(.label)
+                        .foregroundStyle(Color.muted)
+                        .padding(.horizontal, CW.gutter)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
                 }
+                ForEach(requests) { row($0) }
+            }
         }
-        .buttonStyle(.plain)
-        .animation(.easeInOut(duration: 0.14), value: isOn)
+        .background(Color.paper)
+        .navigationTitle("Follow requests")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(_ request: FollowRequestUser) -> some View {
+        let done = confirmed.contains(request.username)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return HStack(alignment: .center, spacing: 14) {
+            AvatarView(url: request.avatarURL, size: 40, name: request.name.isEmpty ? request.username : request.name)
+            layout {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("@\(request.username)")
+                        .font(.geist(16, .semibold, relativeTo: .headline))
+                        .foregroundStyle(Color.ink)
+                        .lineLimit(1)
+                    Text(done ? "Now follows you" : "wants to follow you")
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !done {
+                    HStack(spacing: 8) {
+                        Button("Confirm") { answer(request.username, accept: true) }
+                            .buttonStyle(CWButtonStyle(kind: .ink, size: .sm))
+                        Button("Decline") { answer(request.username, accept: false) }
+                            .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
+                    }
+                    .disabled(busy.contains(request.username))
+                }
+            }
+        }
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 10)
+        .opacity(done ? 0.55 : 1)
+        .transition(.opacity)
+    }
+
+    private func answer(_ username: String, accept: Bool) {
+        busy.insert(username)
+        Task {
+            let ok = await respond(username, accept)
+            busy.remove(username)
+            guard ok else { return }
+            if accept {
+                withAnimation(.cwOut(CW.d2)) { _ = confirmed.insert(username) }
+                try? await Task.sleep(for: .seconds(1.6))
+            }
+            withAnimation(.cwOut()) {
+                requests.removeAll { $0.username == username }
+                confirmed.remove(username)
+            }
+        }
     }
 }
 
-// MARK: - Change password (no change endpoint → reset via email)
+// MARK: - Reset password (no change endpoint → reset via email)
 
 /// The backend exposes password *reset* (email link) but not an in-app change,
 /// so this triggers the same forgot-password flow used on the auth screen.
@@ -483,86 +427,50 @@ struct ChangePasswordView: View {
 
     @State private var isSending = false
     @State private var message: String?
-    @State private var isError = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 14) {
-                Image(systemName: "lock.rotation")
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(BK.paper)
-                    .frame(width: 52, height: 52)
-                    .background(BK.ink)
-                    .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
-
-                Text("Reset your password")
-                    .font(PB.serif(24))
-                    .foregroundStyle(BK.ink)
-
-                Text("We'll email a reset link to the address on your account. It works once and expires in 30 minutes.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(BK.muted)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let email {
-                    Text(email)
-                        .font(PB.mono(12))
-                        .foregroundStyle(BK.ink)
+        Form {
+            Section {
+                LabeledContent {
+                    Text(email ?? "—")
+                        .font(.geistMono(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12).padding(.vertical, 10)
-                        .background(BK.paper2)
-                        .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
+                        .truncationMode(.middle)
+                } label: {
+                    Text("Email").font(.geist(16, relativeTo: .body)).foregroundStyle(Color.ink)
                 }
+            } footer: {
+                Text("We'll email a reset link to the address on your account. It works once and expires in 30 minutes.")
+                    .font(.geist(13, relativeTo: .footnote))
+                    .foregroundStyle(Color.muted)
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .brutalPlate()
+            .listRowBackground(Color.surface)
 
-            Button {
-                Task { await sendReset() }
-            } label: {
-                HStack(spacing: 9) {
-                    if isSending { ProgressView().tint(BK.paper).scaleEffect(0.8) }
-                    Text(isSending ? "SENDING…" : "SEND RESET LINK")
-                        .font(PB.mono(13, .medium))
-                        .tracking(1.4)
+            Section {
+                Button {
+                    Task { await sendReset() }
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(isSending ? "Sending…" : "Send reset link")
+                            .font(.geist(16, .semibold, relativeTo: .body))
+                            .foregroundStyle(Color.ink)
+                        if isSending { PBSpinner() }
+                    }
                 }
-                .foregroundStyle(BK.paper)
-                .frame(maxWidth: .infinity, minHeight: 52)
-            }
-            .buttonStyle(BrutalButtonStyle(fill: BK.ink, borderWidth: 2, offset: 5))
-            .disabled(isSending || email == nil)
-            .opacity(email == nil ? 0.5 : 1)
-
-            if let message {
-                HStack(spacing: 10) {
-                    Image(systemName: isError ? "exclamationmark.triangle" : "checkmark")
-                        .font(.system(size: 14, weight: .bold))
+                .disabled(isSending || email == nil)
+            } footer: {
+                if let message {
                     Text(message)
-                        .font(.system(size: 13.5, weight: .medium))
-                    Spacer(minLength: 0)
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.ink2)
                 }
-                .foregroundStyle(BK.paper)
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .background(BK.ink)
-                .overlay(Rectangle().strokeBorder(BK.ink, lineWidth: 2))
             }
-
-            Spacer()
-
-            Text("NO IN-APP CHANGE · RESET BY EMAIL")
-                .font(PB.mono(10))
-                .tracking(2)
-                .foregroundStyle(BK.muted)
+            .listRowBackground(Color.surface)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 32)
-        .padding(.bottom, 30)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(BK.paper.ignoresSafeArea())
-        .navigationTitle("Change Password")
+        .scrollContentBackground(.hidden)
+        .background(Color.paper)
+        .navigationTitle("Reset your password")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -578,13 +486,10 @@ struct ChangePasswordView: View {
                 method: .post,
                 body: ["email": email]
             )
-            isError = false
             message = "Reset link sent — check your inbox."
         } catch let e as APIError {
-            isError = true
             message = e.errorDescription ?? "Couldn't send the reset link."
         } catch {
-            isError = true
             message = "Couldn't send the reset link. Try again."
         }
     }
@@ -613,7 +518,7 @@ enum LegalContent {
         switch self {
         case .privacyPolicy:
             return """
-            PaperBoxd stores the reading data you give us — the books you log, \
+            Paperboxd stores the reading data you give us — the books you log, \
             reviews, shelves, and profile details — to run the app and show your \
             activity to people you choose to share it with.
 
@@ -627,7 +532,7 @@ enum LegalContent {
             """
         case .termsOfService:
             return """
-            By using PaperBoxd you agree to use it for personal, non-commercial \
+            By using Paperboxd you agree to use it for personal, non-commercial \
             book tracking and to respect other readers in the community.
 
             You own the content you post. You grant us a licence to display it \
@@ -648,30 +553,59 @@ struct LegalView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 24) {
                 Text(content.body)
-                    .font(.system(size: 15))
-                    .foregroundStyle(BK.ink)
-                    .lineSpacing(5)
+                    .cw(.body)
+                    .foregroundStyle(Color.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
-                    .brutalPlate()
-
                 Link(destination: content.url) {
-                    Text("READ THE FULL \(content.title.uppercased()) →")
-                        .font(PB.mono(12, .medium))
-                        .tracking(1.2)
-                        .foregroundStyle(BK.paper)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .brutalPlate(fill: BK.ink)
+                    Text("Read the full \(content.title.lowercased())")
                 }
+                .buttonStyle(CWButtonStyle(kind: .line, fullWidth: true))
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, CW.gutter)
             .padding(.vertical, 24)
         }
-        .background(BK.paper.ignoresSafeArea())
+        .background(Color.paper)
         .navigationTitle(content.title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// The OFL notices for the bundled fonts, read from the files shipped with them.
+struct FontLicensesView: View {
+    // ponytail: two fixed entries; the file names match Resources/Fonts.
+    private static let fonts: [(name: String, file: String)] = [
+        ("Geist and Geist Mono", "OFL"),
+        ("Literata", "Literata-OFL"),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                ForEach(Self.fonts, id: \.file) { font in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(font.name).cw(.headline).foregroundStyle(Color.ink)
+                        Text(Self.text(font.file))
+                            .font(.geistMono(11, relativeTo: .caption2))
+                            .foregroundStyle(Color.muted)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CW.gutter)
+            .padding(.vertical, 24)
+        }
+        .background(Color.paper)
+        .navigationTitle("Font licences")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private static func text(_ file: String) -> String {
+        Bundle.main.url(forResource: file, withExtension: "txt")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            ?? "SIL Open Font License, Version 1.1"
     }
 }
 

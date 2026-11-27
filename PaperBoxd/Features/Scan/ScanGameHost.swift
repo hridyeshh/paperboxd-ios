@@ -1,7 +1,7 @@
 import SwiftUI
 import SpriteKit
 
-/// The three "while-you-wait" games, with their brutalist chrome.
+/// The three "while-you-wait" games.
 enum ScanGameKind: CaseIterable {
     case breakout, catchDrops, stack
 
@@ -14,16 +14,16 @@ enum ScanGameKind: CaseIterable {
     }
     var sub: String {
         switch self {
-        case .breakout:   return "drag to move the paddle · tap to serve"
-        case .catchDrops: return "drag the shelf · don't let them fall"
-        case .stack:      return "tap to drop · line them up to build higher"
+        case .breakout:   return "Drag to move the paddle · tap to serve"
+        case .catchDrops: return "Drag the shelf · don't let them fall"
+        case .stack:      return "Tap to drop · line them up to build higher"
         }
     }
     var hudLabel: String {
         switch self {
-        case .breakout:   return "spines"
-        case .catchDrops: return "caught"
-        case .stack:      return "height"
+        case .breakout:   return "Spines"
+        case .catchDrops: return "Caught"
+        case .stack:      return "Height"
         }
     }
     /// `true` → HUD hint shows hearts (lives); `false` → shows "best N".
@@ -41,9 +41,10 @@ enum ScanGameKind: CaseIterable {
     }
 }
 
-/// Fullscreen brutalist game overlay. A random game is picked when it opens; ↻ NEW
-/// swaps to a different one; ✕ returns to the analyzing screen. The game never stops
-/// on its own — the analysis result lands as a popup over the top.
+/// The game, slid up over the analysis (AppScanAnalyzing 02–04): a paper
+/// ground, a surface canvas card under an ink HUD, the cover palette. A random
+/// game opens; New swaps to another; close returns to the analysis. It never
+/// stops on its own — the result lands in a sheet over the top.
 struct ScanGameHost: View {
     let onClose: () -> Void
 
@@ -64,13 +65,19 @@ struct ScanGameHost: View {
         VStack(spacing: 0) {
             header
             shell
-                .padding(.horizontal, 16)
+                .padding(.horizontal, CW.gutter)
                 .padding(.top, 14)
                 .frame(maxHeight: .infinity)
-            footer
+            Text("\(kind.sub) · never stops on its own")
+                .cw(.label)
+                .foregroundStyle(Color.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 12)
+                .padding(.bottom, 14)
         }
-        .padding(.top, 8)
-        .background(SK.bgSoft.ignoresSafeArea())
+        .background(Color.paper.ignoresSafeArea())
+        .sensoryFeedback(.impact(weight: .light), trigger: kind)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ScanGameHUDChanged"))) { note in
             if let s = note.userInfo?["score"] as? Int { score = s }
             if let l = note.userInfo?["lives"] as? Int { lives = l }
@@ -78,89 +85,72 @@ struct ScanGameHost: View {
         }
     }
 
-    // MARK: - Header
-
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    BlinkDot(color: SK.accent, size: 7)
-                    MonoLabel(text: "Analyzing · Background", size: 9, tracking: 1.6, color: SK.accent)
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    LiveDot()
+                    Text("Analyzing · background").cw(.label).foregroundStyle(Color.muted)
                 }
                 Text(kind.title)
-                    .font(PB.serif(19, .bold))
-                    .foregroundStyle(SK.ink)
+                    .font(.geist(19, .semibold, relativeTo: .title3))
+                    .tracking(-0.3)
+                    .foregroundStyle(Color.ink)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
             Button(action: newGame) {
-                Text("↻ NEW")
-                    .font(PB.mono(11))
-                    .tracking(1.0)
-                    .foregroundStyle(SK.ink)
-                    .frame(height: 40)
-                    .padding(.horizontal, 12)
-                    .overlay(Rectangle().strokeBorder(SK.line, lineWidth: 2))
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                    Text("New")
+                }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
             Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(SK.panel)
-                    .frame(width: 40, height: 40)
-                    .background(SK.ink)
+                Image(systemName: "xmark").font(.system(size: 14, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CWButtonStyle(kind: .ink, size: .sm, icon: true))
+            .accessibilityLabel("Close the game")
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .overlay(alignment: .bottom) { Rectangle().fill(SK.line).frame(height: 2) }
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
-    // MARK: - Game shell (HUD bar + framed canvas)
-
     private var shell: some View {
-        VStack(spacing: 0) {
+        let shape = RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous)
+        return VStack(spacing: 0) {
             HStack {
-                Text("\(kind.hudLabel.uppercased())  ·  \(score)")
-                    .font(PB.mono(11)).tracking(1.0)
-                    .foregroundStyle(SK.panel)
+                Text("\(kind.hudLabel) · \(score)")
                 Spacer()
                 Text(hint)
-                    .font(PB.mono(10.5)).tracking(0.8)
-                    .foregroundStyle(SK.panel.opacity(0.7))
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(SK.ink)
+            .font(.geistMono(11, .medium))
+            .tracking(0.88)
+            .textCase(.uppercase)
+            .foregroundStyle(Color.onInk)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Color.ink)
+            .accessibilityElement(children: .combine)
 
             SpriteView(scene: scene, options: [.ignoresSiblingOrder])
                 .id(ObjectIdentifier(scene))   // force a fresh SpriteView when the game swaps
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(SK.gameBg)
+                .accessibilityLabel(kind.title)
         }
-        .overlay(Rectangle().strokeBorder(SK.line, lineWidth: 2))
-        .background(SK.ink.opacity(0.55).offset(x: 5, y: 5))
+        .background(Color.surface)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
     }
 
     private var hint: String {
         if kind.usesLives {
-            let l = max(0, lives)
+            let l = max(0, min(3, lives))
             return String(repeating: "♥", count: l) + String(repeating: "·", count: 3 - l)
         }
-        return "BEST \(best)"
-    }
-
-    // MARK: - Footer
-
-    private var footer: some View {
-        Text("\(kind.sub.uppercased()) · NEVER STOPS ON ITS OWN")
-            .font(PB.mono(9.5)).tracking(1.0)
-            .foregroundStyle(SK.faint)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+        return "Best \(best)"
     }
 
     private func newGame() {
@@ -168,22 +158,5 @@ struct ScanGameHost: View {
         kind = next
         scene = next.makeScene()
         score = 0; lives = 3; best = 0
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    }
-}
-
-/// Small blinking square dot used across the brutalist chrome.
-struct BlinkDot: View {
-    var color: Color = SK.accent
-    var size: CGFloat = 8
-    @State private var on = true
-    var body: some View {
-        Rectangle()
-            .fill(color)
-            .frame(width: size, height: size)
-            .opacity(on ? 1 : 0.25)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { on = false }
-            }
     }
 }

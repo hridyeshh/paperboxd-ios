@@ -3,12 +3,15 @@ import SwiftUI
 /// The analyze hero — a rotating "knowledge graph". Nodes (reddit comments, web
 /// reviews, your shelf) sit on a spherical shell; connection lines draw in as the
 /// analysis cross-references sources, and the live % counts up in the clear core.
-/// Monochrome; the cover-green accent marks "books on your shelf".
+/// Ink on surface; books on your shelf are the only colour (the cover palette).
+/// One turn every 36 s; under reduced motion the graph holds still.
 struct ScanOrbView: View {
     let done: Bool
-    var size: CGFloat = 192
+    var size: CGFloat = 196
 
     private let model = OrbModel(count: 132)
+    private static let shelf = CoverMath.fallbackHex.map { Color(rgb: $0) }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var start = Date()
 
     // 3D constants (mirror the reference design)
@@ -36,7 +39,7 @@ struct ScanOrbView: View {
 
     private func draw(_ ctx: GraphicsContext, _ sz: CGSize, elapsed t: Double) {
         let cx = size / 2, cy = size / 2
-        let angY = CGFloat(t) * 0.252
+        let angY = reduceMotion ? 0.6 : CGFloat(t) * (2 * .pi / 36)
         let cyaw = cos(angY), syaw = sin(angY)
         let ct = cos(tilt), st = sin(tilt)
         let reveal = done ? 1.0 : min(1.0, t / revealSecs)
@@ -69,17 +72,17 @@ struct ScanOrbView: View {
             seg.addLine(to: CGPoint(x: P[j].sx, y: P[j].sy))
             if isFresh { fresh.addPath(seg) } else { settled.addPath(seg) }
         }
-        ctx.stroke(settled, with: .color(SK.ink.opacity(0.20)), lineWidth: 1)
-        ctx.stroke(fresh, with: .color(SK.accent.opacity(0.65)), lineWidth: 1.2)
+        ctx.stroke(settled, with: .color(Color.line2), lineWidth: 1)
+        ctx.stroke(fresh, with: .color(Color.ink.opacity(0.65)), lineWidth: 1.2)
 
         // Nodes back-to-front.
         let order = P.enumerated().sorted { $0.element.depth < $1.element.depth }
         for (i, p) in order {
             let n = model.nodes[i]
-            let pulse = 0.6 + 0.4 * sin(CGFloat(t) / 0.6 + n.phase)
+            let pulse = reduceMotion ? 1 : 0.6 + 0.4 * sin(CGFloat(t) / 0.6 + n.phase)
             let r = max(0.6, n.size * p.sc * (n.special ? 1.7 * pulse : 1))
             let rect = CGRect(x: p.sx - r, y: p.sy - r, width: r * 2, height: r * 2)
-            let color = n.special ? SK.accent.opacity(p.a) : SK.ink.opacity(p.a)
+            let color = n.special ? Self.shelf[i % Self.shelf.count].opacity(p.a) : Color.ink2.opacity(p.a)
             ctx.fill(Path(ellipseIn: rect), with: .color(color))
         }
     }
@@ -97,10 +100,10 @@ struct ScanOrbView: View {
         TimelineView(.animation) { _ in
             let p = Double(pct) / 100
             ZStack {
-                Circle().stroke(SK.track, lineWidth: 2)
+                Circle().stroke(Color.line, lineWidth: 2)
                 Circle()
                     .trim(from: 0, to: p)
-                    .stroke(SK.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .stroke(Color.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
             .frame(width: size * 0.95, height: size * 0.95)
@@ -112,15 +115,15 @@ struct ScanOrbView: View {
             VStack(spacing: 4) {
                 HStack(alignment: .top, spacing: 1) {
                     Text("\(pct)")
-                        .font(PB.mono(38, .medium))
-                        .foregroundStyle(SK.ink)
+                        .font(.geistMono(38, .medium))
+                        .foregroundStyle(Color.ink)
                         .monospacedDigit()
                     Text("%")
-                        .font(PB.mono(16))
-                        .foregroundStyle(SK.sub)
+                        .font(.geistMono(16))
+                        .foregroundStyle(Color.muted)
                         .padding(.top, 4)
                 }
-                MonoLabel(text: done ? "read" : "reading", size: 10, tracking: 1.8, color: SK.sub)
+                Text(done ? "read" : "reading").cw(.label).foregroundStyle(Color.muted)
             }
         }
         .allowsHitTesting(false)

@@ -117,7 +117,7 @@ final class LeaderboardViewModel: ObservableObject {
         )
         // Level lives on the leaderboard stats payload — this is where a
         // level-up becomes visible to the client.
-        CelebrationCenter.shared.checkLevel(myStats?.level)
+        CelebrationCenter.shared.checkLevel(myStats)
     }
 
     func refresh() async {

@@ -7,8 +7,7 @@ import UIKit
 /// The game never stops on its own — `AnalyzingScreen` surfaces the result as a
 /// "Results Ready" popup over the top, which is the real completion contract.
 ///
-/// Aesthetic mirrors the app's editorial dark theme (see `PBStyle` / Assets):
-/// near-black ground, muted warm/cool book-spine tones, paper-cream accents.
+/// Cover Wall: ink on the surface canvas; the spines carry the cover palette.
 final class ScanGameScene: SKScene, SKPhysicsContactDelegate {
 
     // MARK: - Physics categories
@@ -20,40 +19,17 @@ final class ScanGameScene: SKScene, SKPhysicsContactDelegate {
         static let wall:   UInt32 = 0x1 << 3
     }
 
-    // MARK: - Palette (brutalist light theme by default; dark supported)
+    // MARK: - Palette
 
-    /// Set by the host before presentation. Light = the "Scan & Know" paper theme.
+    /// Set by the host before presentation; light until the Phase 10 dark pass.
     var dark = false
 
-    /// Game canvas paper `#FCFBF7` (light) or near-black (dark).
-    private var groundColor: SKColor {
-        dark ? SKColor(red: 0.055, green: 0.055, blue: 0.059, alpha: 1)
-             : SKColor(red: 0.988, green: 0.984, blue: 0.969, alpha: 1)
-    }
-    /// Ink `#141414` (light) / white (dark) — paddle, ball, HUD.
-    private var textPrimary: SKColor {
-        dark ? SKColor(white: 1, alpha: 1) : SKColor(red: 0.078, green: 0.078, blue: 0.078, alpha: 1)
-    }
-    private var textSecondary: SKColor {
-        dark ? SKColor(white: 0.7, alpha: 1) : SKColor(red: 0.42, green: 0.40, blue: 0.37, alpha: 1)
-    }
-    /// The ball — ink on light, paper-cream on dark.
-    private var ballColor: SKColor {
-        dark ? SKColor(red: 0.909, green: 0.835, blue: 0.718, alpha: 1)
-             : SKColor(red: 0.078, green: 0.078, blue: 0.078, alpha: 1)
-    }
-
-    /// Muted, editorial spine tones — warm/cool rotation, no pure primaries.
-    private let spineColors: [SKColor] = [
-        SKColor(red: 0.851, green: 0.467, blue: 0.341, alpha: 1), // terracotta   #d97757
-        SKColor(red: 0.659, green: 0.404, blue: 0.302, alpha: 1), // clay
-        SKColor(red: 0.909, green: 0.835, blue: 0.718, alpha: 1), // paper        #E8D5B7
-        SKColor(red: 0.478, green: 0.518, blue: 0.435, alpha: 1), // sage
-        SKColor(red: 0.408, green: 0.451, blue: 0.510, alpha: 1), // dusty slate-blue
-        SKColor(red: 0.737, green: 0.604, blue: 0.353, alpha: 1), // muted gold
-        SKColor(red: 0.545, green: 0.353, blue: 0.337, alpha: 1), // oxblood-brown
-        SKColor(red: 0.353, green: 0.420, blue: 0.404, alpha: 1), // teal-slate
-    ]
+    /// The canvas card's surface; ink paddle, ball and text; cover-palette spines.
+    private var groundColor: SKColor { skToken(.surface, dark: dark) }
+    private var textPrimary: SKColor { skToken(.ink, dark: dark) }
+    private var textSecondary: SKColor { skToken(.muted, dark: dark) }
+    private var ballColor: SKColor { textPrimary }
+    private let spineColors = kScanSpines
 
     // MARK: - Nodes
 
@@ -464,8 +440,7 @@ final class ScanGameScene: SKScene, SKPhysicsContactDelegate {
         emitter.particleScale = 0.18
         emitter.particleScaleRange = 0.1
         emitter.particleScaleSpeed = -0.22
-        emitter.particleColor = dark ? SKColor(white: 0.96, alpha: 1)
-                                     : SKColor(white: 0.25, alpha: 1)   // pages: off-white on dark, charcoal on paper
+        emitter.particleColor = textPrimary.withAlphaComponent(0.7)   // pages, in ink
         emitter.particleColorBlendFactor = 1
         emitter.particleBlendMode = .alpha
         addChild(emitter)

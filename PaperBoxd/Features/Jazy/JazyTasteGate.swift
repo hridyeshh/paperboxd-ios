@@ -34,8 +34,8 @@ enum JazyTaste {
     }
 }
 
-/// The gate itself — same kit as everything else in the feature: hard ink
-/// frame, hard offset shadow, mono labels, one serif line that Jazy says.
+/// The gate itself, as a native sheet: one line Jazy says, why, and the shelf
+/// filling in cover colours. "Ask Jazy instead" closes it back to the label.
 struct JazyTasteGateSheet: View {
     let shelfSize: Int
     let onDismiss: () -> Void
@@ -43,78 +43,66 @@ struct JazyTasteGateSheet: View {
     private var remaining: Int { max(0, JazyTaste.minimumShelf - shelfSize) }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.34)
-                .ignoresSafeArea()
-                .onTapGesture(perform: onDismiss)
-
+        ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    MonoLabel(text: "Scan locked", size: 9.5, tracking: 2.2, color: SK.faint)
+                    Text("Scan locked").cw(.label).foregroundStyle(Color.muted)
                     Spacer()
-                    PipFace()
-                        .frame(width: 30, height: 32)
-                        .offset(x: 2, y: -4)
+                    PipFace().pipSized(30).accessibilityHidden(true)
                 }
 
                 Text("Jazy works best when it knows your taste.")
-                    .font(PB.serif(23, .semibold))
-                    .foregroundStyle(SK.ink)
+                    .cw(.title2)
+                    .foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+
+                Text("Scanning a cover scores it against what you already read. With \(shelfSize) book\(shelfSize == 1 ? "" : "s") on your shelf there is nothing to score against yet.")
+                    .cw(.footnote)
+                    .foregroundStyle(Color.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 10)
 
-                Text("Scanning a cover scores it against what you already read. With \(shelfSize) book\(shelfSize == 1 ? "" : "s") on your shelf there is nothing to score against yet.")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(SK.sub)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 12)
-
-                Rectangle().fill(SK.ink.opacity(0.14)).frame(height: 1).padding(.vertical, 16)
+                Rectangle().fill(Color.line).frame(height: 1).padding(.vertical, 16)
 
                 HStack {
-                    MonoLabel(text: "Add \(remaining) more book\(remaining == 1 ? "" : "s")",
-                              size: 10, tracking: 1.6, color: SK.ink)
+                    Text("Add \(remaining) more book\(remaining == 1 ? "" : "s")").foregroundStyle(Color.ink)
                     Spacer()
-                    MonoLabel(text: "\(shelfSize) / \(JazyTaste.minimumShelf)",
-                              size: 10, tracking: 1.6, color: SK.faint)
+                    Text("\(shelfSize) / \(JazyTaste.minimumShelf)").foregroundStyle(Color.muted)
                 }
+                .cw(.label)
 
-                // Shelf-progress as spines, in the feature's own vocabulary.
+                // Shelf progress as spines; empty slots are hairline outlines.
                 HStack(spacing: 4) {
                     ForEach(0..<JazyTaste.minimumShelf, id: \.self) { i in
-                        Rectangle()
-                            .fill(i < shelfSize ? SK.spines[i % SK.spines.count] : Color.clear)
-                            .frame(height: 26)
-                            .overlay(Rectangle().strokeBorder(
-                                i < shelfSize ? SK.ink : SK.ink.opacity(0.22),
-                                lineWidth: i < shelfSize ? 2 : 1.5))
+                        let slot = RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        let filled = i < shelfSize
+                        slot.fill(filled ? JazyShelfWall.palette[i % JazyShelfWall.palette.count] : .clear)
+                            .overlay(slot.strokeBorder(filled ? Color.black.opacity(0.16) : Color.line2, lineWidth: filled ? 1 : 1.5))
+                            .frame(height: 28)
                     }
                 }
                 .padding(.top, 10)
+                .accessibilityHidden(true)
 
-                Button(action: onDismiss) {
-                    MonoLabel(text: "Ask Jazy instead", size: 12, tracking: 1.4,
-                              color: SK.panel, weight: .semibold)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                }
-                .buttonStyle(BrutalButtonStyle(fill: SK.ink, shadowColor: SK.ink.opacity(0.78),
-                                               border: SK.ink, borderWidth: 2, offset: 4))
-                .padding(.top, 20)
-                .padding(.trailing, 4)
-                .padding(.bottom, 4)
+                Button("Ask Jazy instead", action: onDismiss)
+                    .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+                    .padding(.top, 20)
 
-                MonoLabel(text: "Vibe search needs no shelf — that one is open",
-                          size: 9, tracking: 1.4, color: SK.faint)
-                    .padding(.top, 4)
+                Text("Vibe search needs no shelf — that one is open")
+                    .cw(.label)
+                    .foregroundStyle(Color.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
             }
-            .padding(20)
-            .background(SK.panel)
-            .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
-            .background(Rectangle().fill(SK.ink).offset(x: 5, y: 5))
-            .padding(.horizontal, 28)
-            .padding(.trailing, 5)
-            .padding(.bottom, 5)
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 8)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
     }
 }

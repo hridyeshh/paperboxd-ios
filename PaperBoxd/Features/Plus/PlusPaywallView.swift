@@ -1,16 +1,17 @@
 import SwiftUI
 import StoreKit
 
-/// The Plus paywall, in Jazy's own kit: hard ink frame, mono readouts, one
-/// serif line. Shown over the Jazy entry screen whenever the reader is not
-/// subscribed. `onUnlocked` fires once the backend confirms the purchase.
+/// The Plus paywall (AppPlus 01–03): one large sheet, three leads. Present it
+/// with `.sheet`; it sizes and backs itself. `onUnlocked` fires once the
+/// purchase or restore is confirmed; `onDismiss` when it closes any other way
+/// (close button or swipe).
 struct PlusPaywallView: View {
-    /// Which feature opened it — analytics metadata, and the headline.
+    /// Which feature opened it — analytics metadata, the headline and the lead row.
     var feature: Feature = .jazy
     let onUnlocked: () -> Void
     let onDismiss: () -> Void
 
-    enum Feature: String {
+    enum Feature: String, CaseIterable {
         case jazy, scan, taste
         var headline: String {
             switch self {
@@ -26,119 +27,206 @@ struct PlusPaywallView: View {
             case .taste: return "Your taste axes, how they shift, and the patterns behind your ratings — the full mirror, on Plus."
             }
         }
+        /// The feature row: icon, name, one line.
+        var row: (icon: String, title: String, line: String) {
+            switch self {
+            case .jazy:  return ("sparkles", "Ask Jazy", "Talk to Jazy about your next read, any time.")
+            case .scan:  return ("viewfinder", "Unlimited Scan & Know", "Scan every cover you wonder about.")
+            case .taste: return ("chart.bar", "Your full taste", "Taste axes, how they shift, and why you rate what you rate.")
+            }
+        }
     }
 
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = PlusStore.shared
     @State private var selected: PlusStore.ProductID = .yearly
     @State private var message: String?
     @State private var busy = false
+    @State private var unlocked = false
+
+    private var selectedProduct: Product? { store.products.first { $0.id == selected.rawValue } }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.34)
-                .ignoresSafeArea()
-                .onTapGesture(perform: onDismiss)
-
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top) {
-                    MonoLabel(text: "PaperBoxd Plus", size: 9.5, tracking: 2.2, color: SK.faint)
-                    Spacer()
-                    PipFace()
-                        .frame(width: 30, height: 32)
-                        .offset(x: 2, y: -4)
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.ink)
+                        .frame(width: 44, height: 44)
+                        .cwGlassCircle()
                 }
-
-                Text(feature.headline)
-                    .font(PB.serif(23, .semibold))
-                    .foregroundStyle(SK.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 10)
-
-                Text(feature.body)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(SK.sub)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 12)
-
-                Rectangle().fill(SK.ink.opacity(0.14)).frame(height: 1).padding(.vertical, 16)
-
-                if store.products.isEmpty {
-                    if store.productsUnavailable {
-                        Button {
-                            Task { await store.loadProducts(); await loadTrial() }
-                        } label: {
-                            MonoLabel(text: "Plans unavailable · Tap to retry", size: 10, tracking: 1.6, color: SK.accent)
-                                .frame(maxWidth: .infinity, minHeight: 96)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        HStack {
-                            ProgressView().tint(SK.ink)
-                            MonoLabel(text: "Loading plans", size: 10, tracking: 1.6, color: SK.faint)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 96)
-                    }
-                } else {
-                    VStack(spacing: 8) {
-                        ForEach(store.products, id: \.id) { product in
-                            planRow(product)
-                        }
-                    }
-                }
-
-                Button {
-                    Task { await buy() }
-                } label: {
-                    MonoLabel(text: busy ? "Opening App Store" : (trialDays > 0 ? "Start \(trialDays)-day free trial" : "Start Plus"),
-                              size: 12, tracking: 1.4, color: SK.panel, weight: .semibold)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                }
-                .buttonStyle(BrutalButtonStyle(fill: SK.ink, shadowColor: SK.ink.opacity(0.78),
-                                               border: SK.ink, borderWidth: 2, offset: 4))
-                .disabled(busy || store.products.isEmpty)
-                .padding(.top, 20)
-                .padding(.trailing, 4)
-                .padding(.bottom, 4)
-
-                if let message {
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(SK.accent)
-                        .padding(.top, 8)
-                }
-
-                HStack(spacing: 14) {
-                    Button("Restore purchases") { Task { await restore() } }
-                    Link("Terms", destination: URL(string: "https://paperboxd.in/terms")!)
-                    Link("Privacy", destination: URL(string: "https://paperboxd.in/privacy")!)
-                }
-                .font(PB.mono(9.5))
-                .foregroundStyle(SK.faint)
-                .padding(.top, 14)
-
-                // App Store guideline 3.1.2: price, period and auto-renew terms
-                // must be stated where the subscription is sold.
-                Text((trialDays > 0 ? "Free for \(trialDays) days, then " : "") + "auto-renews until cancelled. Charged to your Apple ID at confirmation; manage or cancel in Settings › Apple ID › Subscriptions.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(SK.faint)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
-            .padding(20)
-            .background(SK.panel)
-            .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
-            .background(Rectangle().fill(SK.ink).offset(x: 5, y: 5))
-            .padding(.horizontal, 28)
-            .padding(.trailing, 5)
-            .padding(.bottom, 5)
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    hero
+                    features.padding(.top, 20)
+                    plans.padding(.top, 20)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+
+            cta
         }
+        .presentationDetents([.large])
+        .presentationBackground(Color.surface)
+        .sensoryFeedback(.success, trigger: unlocked)
         .task {
             Analytics.track("paywall_viewed", metadata: ["feature": feature.rawValue, "surface": "app"])
             await store.loadProducts()
             await loadTrial()
         }
+        .onDisappear { if !unlocked { onDismiss() } }
+    }
+
+    private var hero: some View {
+        VStack(spacing: 10) {
+            PipFace().pipSized(52).accessibilityHidden(true)
+            Text("Paperboxd Plus").cw(.label).foregroundStyle(Color.muted)
+            Text(feature.headline).cw(.title1).foregroundStyle(Color.ink)
+            Text(feature.body).cw(.callout).foregroundStyle(Color.ink2)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 4)
+    }
+
+    /// Three rows, the lead one in ink.
+    private var features: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach([feature] + Feature.allCases.filter { $0 != feature }, id: \.self) { f in
+                let lead = f == feature
+                HStack(alignment: .top, spacing: 14) {
+                    Image(systemName: f.row.icon)
+                        .font(.system(size: 17))
+                        .foregroundStyle(lead ? Color.onInk : Color.ink)
+                        .frame(width: 40, height: 40)
+                        .background(lead ? Color.ink : Color.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(f.row.title).font(.geist(16, .semibold, relativeTo: .headline)).foregroundStyle(Color.ink)
+                        Text(f.row.line).font(.geist(14, relativeTo: .subheadline)).foregroundStyle(Color.muted)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var plans: some View {
+        if store.products.isEmpty {
+            Group {
+                if store.productsUnavailable {
+                    Button("Plans unavailable · Tap to retry") {
+                        Task { await store.loadProducts(); await loadTrial() }
+                    }
+                    .buttonStyle(.plain)
+                    .cw(.label)
+                    .foregroundStyle(Color.ink)
+                } else {
+                    HStack(spacing: 8) {
+                        PBSpinner()
+                        Text("Loading plans").cw(.label).foregroundStyle(Color.muted)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 96)
+        } else {
+            HStack(alignment: .top, spacing: 10) {
+                // Yearly first: it is the selected default.
+                ForEach(store.products.sorted { a, _ in a.id == PlusStore.ProductID.yearly.rawValue }, id: \.id) { product in
+                    planCard(product)
+                }
+            }
+        }
+    }
+
+    private func planCard(_ product: Product) -> some View {
+        let id = PlusStore.ProductID(rawValue: product.id)
+        let yearly = id == .yearly
+        let isOn = id == selected
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return Button {
+            if let id { selected = id; Task { await loadTrial() } }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if yearly {
+                    Text("Two months free")
+                        .font(.geist(12, .semibold, relativeTo: .caption))
+                        .foregroundStyle(Color.onInk)
+                        .padding(.horizontal, 9)
+                        .frame(minHeight: 24)
+                        .background(Color.ink, in: Capsule())
+                } else {
+                    Color.clear.frame(height: 24)
+                }
+                Text(yearly ? "Yearly" : "Monthly")
+                    .font(.geist(15, .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Color.ink)
+                Text("\(product.displayPrice) / \(yearly ? "year" : "month")")
+                    .font(.geistMono(15, .semibold, relativeTo: .subheadline))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.ink)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(shape.strokeBorder(isOn ? Color.ink : Color.line2, lineWidth: isOn ? 2 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private var cta: some View {
+        VStack(spacing: 10) {
+            if let message {
+                Text(message).cw(.footnote).foregroundStyle(Color.ink)
+            }
+            Button {
+                Task { await buy() }
+            } label: {
+                Text(busy ? "Opening App Store" : (trialDays > 0 ? "Start \(trialDays)-day free trial" : "Start Plus"))
+            }
+            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+            .disabled(busy || store.products.isEmpty)
+
+            if trialDays > 0, let product = selectedProduct {
+                Text("Free for \(trialDays) days, then \(product.displayPrice) / \(selected == .yearly ? "year" : "month")")
+                    .cw(.footnote)
+                    .foregroundStyle(Color.muted)
+            }
+
+            HStack(spacing: 16) {
+                Button("Restore purchases") { Task { await restore() } }
+                Link("Terms", destination: URL(string: "https://paperboxd.in/terms")!)
+                Link("Privacy", destination: URL(string: "https://paperboxd.in/privacy")!)
+            }
+            .buttonStyle(.plain)
+            .font(.geist(12, .medium, relativeTo: .caption))
+            .foregroundStyle(Color.muted)
+            .frame(minHeight: 32)
+
+            // App Store guideline 3.1.2: price, period and auto-renew terms
+            // must be stated where the subscription is sold.
+            Text("Auto-renews until cancelled. Charged to your Apple ID at confirmation; manage or cancel in Settings › Apple ID › Subscriptions.")
+                .font(.geist(11.5, relativeTo: .caption2))
+                .foregroundStyle(Color.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     /// Days of introductory free trial on the selected plan, 0 when none or
@@ -155,34 +243,6 @@ struct PlusPaywallView: View {
         trialDays = p.unit == .week ? p.value * 7 : (p.unit == .day ? p.value : 0)
     }
 
-    private func planRow(_ product: Product) -> some View {
-        let id = PlusStore.ProductID(rawValue: product.id)
-        let isOn = id == selected
-        return Button {
-            if let id { selected = id; Task { await loadTrial() } }
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    MonoLabel(text: id == .yearly ? "Yearly" : "Monthly", size: 10, tracking: 1.6,
-                              color: isOn ? SK.panel : SK.ink, weight: .semibold)
-                    if id == .yearly {
-                        MonoLabel(text: "Two months free", size: 8.5, tracking: 1.2,
-                                  color: isOn ? SK.panel.opacity(0.7) : SK.faint)
-                    }
-                }
-                Spacer()
-                Text("\(product.displayPrice) / \(id == .yearly ? "yr" : "mo")")
-                    .font(PB.serif(17, .semibold))
-                    .foregroundStyle(isOn ? SK.panel : SK.ink)
-            }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .background(isOn ? SK.ink : SK.bgSoft)
-            .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: isOn ? 2 : 1.5))
-        }
-        .buttonStyle(.plain)
-    }
-
     private func buy() async {
         guard let product = store.products.first(where: { $0.id == selected.rawValue }) else { return }
         Analytics.track("premium_cta_clicked", metadata: ["feature": feature.rawValue, "plan": selected.rawValue])
@@ -191,6 +251,7 @@ struct PlusPaywallView: View {
         defer { busy = false }
         do {
             if try await store.purchase(product) {
+                unlocked = true
                 onUnlocked()
             } else if store.isActive == false {
                 message = "Purchase not completed."
@@ -205,6 +266,7 @@ struct PlusPaywallView: View {
         message = nil
         defer { busy = false }
         if await store.restore() {
+            unlocked = true
             onUnlocked()
         } else {
             message = "No Plus subscription found for this Apple ID."

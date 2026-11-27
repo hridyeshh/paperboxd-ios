@@ -1,10 +1,10 @@
 import SwiftUI
 import Combine
 
-/// 02 — Analyzing · BRUTALIST. The whole screen is a machine at work: a framed 3D
-/// knowledge-graph, count-up source cells, a live terminal log, a status marquee.
-/// Tap into a fullscreen game while the backend scores the scan. When the result
-/// lands a "RESULTS READY" popup slides up; the game never stops on its own.
+/// 02 — Analyzing (AppScanAnalyzing). The wait shows its work: a turning graph,
+/// real source counts, the steps being taken. Or you play: the game slides up
+/// over it, and when the score lands it waits in a native sheet while the game
+/// keeps running.
 ///
 /// `book == nil` → still scoring. `book != nil` → done (reveal available).
 struct AnalyzingScreen: View {
@@ -20,14 +20,18 @@ struct AnalyzingScreen: View {
     let onRetry: () -> Void
     var onBack: () -> Void = {}
     let onClose: () -> Void
-    @State private var showPaywall = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showPaywall = false
     @State private var gameOpen = false
     @State private var popupDismissed = false
+    @State private var revealAfterSheet = false
+    @State private var sheetHeight: CGFloat = 320
     @State private var liveIdx = 0
+    @State private var started = Date()
+    @State private var elapsed: TimeInterval?
 
     private var done: Bool { book != nil }
-    private var showPopup: Bool { done && !popupDismissed }
 
     private let reading = [
         "pulling r/books + r/suggestmeabook",
@@ -38,19 +42,16 @@ struct AnalyzingScreen: View {
     ]
     private let tick = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
-    /// Real source cells once the score lands; "—" placeholders while still scoring.
-    private var sources: [(value: Int?, label: String)] {
-        guard let book else {
-            return [(nil, "READERS"), (nil, "RATINGS"), (nil, "YOUR SHELF")]
-        }
-        return [(book.readersCount, "READERS"),
-                (book.communityRatings, "RATINGS"),
-                (book.shelfCount, "YOUR SHELF")]
+    /// Real source cells once the score lands; rolling digits while still scoring.
+    private var sources: [(value: Int?, label: String, digits: Int)] {
+        [(book?.readersCount, "Readers", 5),
+         (book?.communityRatings, "Ratings", 4),
+         (book?.shelfCount, "Your shelf", 2)]
     }
 
     var body: some View {
         ZStack {
-            SK.bg.ignoresSafeArea()
+            Color.paper.ignoresSafeArea()
 
             if let error, exhausted {
                 exhaustedView(error)
@@ -59,260 +60,308 @@ struct AnalyzingScreen: View {
             } else {
                 analysis
                 if gameOpen {
-                    ScanGameHost(onClose: { withAnimation { gameOpen = false } })
-                        .transition(.move(edge: .bottom))
+                    ScanGameHost(onClose: { withAnimation(.cwOut(CW.d4)) { gameOpen = false } })
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                         .zIndex(2)
                 }
-                if showPopup {
-                    resultPopup.zIndex(3)
-                }
-            }
-
-            if showPaywall {
-                PlusPaywallView(
-                    feature: .scan,
-                    onUnlocked: { showPaywall = false; onRetry() },
-                    onDismiss: { showPaywall = false }
-                )
-                .zIndex(4)
-                .transition(.opacity)
             }
         }
         .onReceive(tick) { _ in
-            if !done { withAnimation(.easeInOut(duration: 0.2)) { liveIdx = (liveIdx + 1) % reading.count } }
+            guard !done, liveIdx < reading.count - 1 else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { liveIdx += 1 }
+        }
+        .onChange(of: done) { _, isDone in
+            if isDone { elapsed = Date().timeIntervalSince(started) }
+        }
+        .onChange(of: error) { _, newError in
+            // Try again: the same ISBN is scored afresh.
+            if newError == nil { started = Date(); elapsed = nil; liveIdx = 0; popupDismissed = false }
         }
     }
 
-    // MARK: - Analysis page
+    // MARK: - Analysis
 
     private var analysis: some View {
         VStack(spacing: 0) {
             statusBar
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    bookRow.padding(.horizontal, 16).padding(.top, 14)
-                    orbFrame.padding(.horizontal, 16).padding(.top, 16)
-                    liveLine.padding(.horizontal, 16).padding(.top, 12)
-                    sourceCells.padding(.horizontal, 16).padding(.top, 4)
-                    terminalLog.padding(.horizontal, 16).padding(.top, 16)
+                    bookRow.padding(.top, 14)
+                    orbCard.padding(.top, 14)
+                    liveLine.padding(.top, 10)
+                    sourceCells.padding(.top, 8)
+                    stepLog.padding(.top, 16)
                 }
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 16)
             }
             bottomAction
         }
+        .sheet(isPresented: resultsSheet, onDismiss: {
+            if revealAfterSheet { onReveal() }
+        }) { resultsReady }
     }
 
     private var statusBar: some View {
-        HStack {
-            HStack(spacing: 8) {
-                BlinkDot(color: SK.accent, size: 8)
-                MonoLabel(text: done ? "Analysis · Complete" : "Analyzing", size: 11, tracking: 1.6,
-                          color: SK.ink, weight: .semibold)
+        HStack(spacing: 8) {
+            LiveDot()
+            Group {
+                Text(done ? "Analysis · Complete" : "Analyzing").foregroundStyle(Color.ink)
+                Spacer()
+                Text(statusRight).foregroundStyle(Color.muted)
             }
-            Spacer()
-            MonoLabel(text: done ? "08.4s" : "For you", size: 9.5, tracking: 1.2, color: SK.sub)
+            .cw(.label)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
             Button(action: onClose) {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(SK.sub)
-                    .frame(width: 28, height: 28)
+                Image(systemName: "xmark")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.ink)
+                    .frame(width: 44, height: 44)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .overlay(alignment: .bottom) { Rectangle().fill(SK.line).frame(height: 2) }
+        .frame(minHeight: 48)
+        .padding(.leading, CW.gutter)
+        .padding(.trailing, 6)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
+    }
+
+    /// The real time the score took, once it's in.
+    private var statusRight: String {
+        guard done, let elapsed else { return "For you" }
+        return String(format: "%04.1fs", elapsed)
     }
 
     private var bookRow: some View {
         HStack(spacing: 12) {
             if let book {
-                ScanCover(result: book, width: 40)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(book.title).font(PB.serif(18, .bold)).foregroundStyle(SK.ink).lineLimit(2)
-                    MonoLabel(text: book.author, size: 10, tracking: 1.2, color: SK.sub)
+                BookCoverView(url: book.coverURL, width: 40, cornerRadius: 0, title: book.title, author: book.author)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    bookTitle(book.title)
+                    Text(book.author).cw(.label).foregroundStyle(Color.muted)
                 }
             } else {
-                Rectangle().fill(SK.faint.opacity(0.4)).frame(width: 40, height: 60)
-                    .overlay(Rectangle().strokeBorder(SK.line, lineWidth: 2))
+                RoundedRectangle(cornerRadius: CW.coverRadius, style: .continuous)
+                    .strokeBorder(Color.line2, lineWidth: 1.5)
+                    .frame(width: 40, height: 60)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(pendingTitle ?? "Scoring your scan")
-                        .font(PB.serif(18, .bold)).foregroundStyle(SK.ink).lineLimit(2)
-                    HStack(spacing: 6) {
-                        ProgressView().scaleEffect(0.6).tint(SK.sub)
-                        MonoLabel(text: "scoring for you", size: 10, tracking: 1.2, color: SK.sub)
+                    bookTitle(pendingTitle ?? "Scoring your scan")
+                    HStack(spacing: 8) {
+                        PBSpinner(size: 12)
+                        Text("scoring for you").cw(.label).foregroundStyle(Color.muted)
                     }
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
     }
 
-    private var orbFrame: some View {
-        VStack {
-            ScanOrbView(done: done, size: 192)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(14)
-        .background(SK.panel)
-        .overlay(Rectangle().strokeBorder(SK.line, lineWidth: 2))
-        .overlay(CropCorners(color: SK.accent, length: 16, weight: 3))
-        .overlay(alignment: .topLeading) { cornerLabel("NODES·132").padding(7) }
-        .overlay(alignment: .topTrailing) { cornerLabel("GRAPH·3D").padding(7) }
-        .overlay(alignment: .bottomTrailing) {
-            cornerLabel(done ? "DONE" : "LIVE", color: done ? SK.accent : SK.faint).padding(7)
-        }
+    private func bookTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.geist(18, .semibold, relativeTo: .title3))
+            .tracking(-0.29)
+            .foregroundStyle(Color.ink)
+            .lineLimit(2)
     }
 
-    private func cornerLabel(_ t: String, color: Color = SK.faint) -> some View {
-        Text(t).font(PB.mono(8.5)).tracking(1.0).foregroundStyle(color)
+    private var orbCard: some View {
+        let shape = RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous)
+        return ScanOrbView(done: done, size: 196)
+            .frame(maxWidth: .infinity)
+            .frame(height: 232)
+            .background(Color.surface, in: shape)
+            .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
+            .overlay(alignment: .topLeading) { corner("NODES·132") }
+            .overlay(alignment: .topTrailing) { corner("GRAPH·3D") }
+            .overlay(alignment: .bottomTrailing) { corner(done ? "DONE" : "LIVE") }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)   // a fixed 196 pt figure
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(done ? "Analysis complete" : "Reading the sources")
+    }
+
+    private func corner(_ text: String) -> some View {
+        Text(text)
+            .font(.geistMono(9, .medium))
+            .tracking(0.9)
+            .foregroundStyle(Color.muted)
+            .padding(12)
     }
 
     private var liveLine: some View {
         HStack(spacing: 0) {
-            Text("> ").font(PB.mono(11)).foregroundStyle(SK.accent)
+            Text("> ").foregroundStyle(Color.muted)
             Text(done ? "cross-referenced — building your match" : reading[liveIdx])
-                .font(PB.mono(11)).foregroundStyle(SK.ink)
-            Text("_").font(PB.mono(11)).foregroundStyle(SK.accent)
-            Spacer()
+                .foregroundStyle(Color.ink)
+                .contentTransition(.opacity)
+            BlockCaret().padding(.leading, 2)
+            Spacer(minLength: 0)
         }
-        .frame(minHeight: 26, alignment: .leading)
+        .font(.geistMono(12, relativeTo: .caption))
+        .frame(minHeight: 26)
+        .accessibilityElement(children: .combine)
     }
 
     private var sourceCells: some View {
-        HStack(spacing: 10) {
+        let font = Font.geistMono(21, .semibold, relativeTo: .title3)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return HStack(spacing: 10) {
             ForEach(sources.indices, id: \.self) { i in
                 VStack(alignment: .leading, spacing: 4) {
                     if let value = sources[i].value {
-                        CountUpText(target: value, font: PB.mono(21, .semibold), color: SK.ink)
+                        CountUpText(target: value, duration: reduceMotion ? 0 : 1.0, font: font)
+                    } else if reduceMotion {
+                        Text("—").font(font).foregroundStyle(Color.muted)
                     } else {
-                        // Still scoring: roll digits so the number feels like it's
-                        // being tallied, then CountUpText settles on the real value.
-                        RollingNumber(font: PB.mono(21, .semibold), color: SK.faint)
+                        RollingNumber(font: font, digits: sources[i].digits)
                     }
-                    MonoLabel(text: sources[i].label, size: 8.5, tracking: 1.4, color: SK.sub)
+                    Text(sources[i].label).cw(.label).foregroundStyle(Color.muted)
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 12).padding(.horizontal, 8)
-                .background(SK.panel)
-                .overlay(Rectangle().strokeBorder(SK.line, lineWidth: 1.875))
-                .background(SK.ink.opacity(0.5).offset(x: 3, y: 3))
+                .padding(.vertical, 12)
+                .padding(.horizontal, 10)
+                .background(Color.surface, in: shape)
+                .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
+                .accessibilityElement(children: .combine)
             }
         }
     }
 
-    private var terminalLog: some View {
+    private var stepLog: some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(reading.indices, id: \.self) { i in
-                let isLive = !done && i == liveIdx
-                let passed = done || i < liveIdx
-                HStack(spacing: 9) {
-                    Text(passed ? "✓" : isLive ? "▸" : "·")
-                        .font(PB.mono(11)).foregroundStyle(passed ? SK.accent : SK.sub).frame(width: 14)
+                let on = !done && i == liveIdx
+                let ok = done || i < liveIdx
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Text(ok ? "✓" : on ? "▸" : "·").frame(width: 14, alignment: .leading)
                     Text(reading[i])
-                        .font(PB.mono(11, isLive ? .semibold : .regular))
-                        .foregroundStyle(isLive ? SK.ink : SK.sub)
-                    Spacer()
                 }
-                .opacity(passed || isLive ? 1 : 0.35)
+                .font(.geistMono(12, on ? .semibold : .regular, relativeTo: .caption))
+                .foregroundStyle(ok ? Color.ink2 : on ? Color.ink : Color.muted)
             }
         }
-        .padding(.bottom, 8)
+        .accessibilityElement(children: .combine)
     }
 
     private var bottomAction: some View {
         VStack(spacing: 10) {
             if done {
-                BruButton(title: "See your match score", trailing: "arrow.right", action: onReveal)
+                Button(action: onReveal) {
+                    HStack(spacing: 8) { Text("See your match score"); Image(systemName: "arrow.right") }
+                }
+                .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
             } else {
-                BruButton(title: "Play a game while you wait", glyph: "▶") { withAnimation { gameOpen = true } }
+                Button { withAnimation(.cwOut(CW.d4)) { gameOpen = true } } label: {
+                    HStack(spacing: 8) { Image(systemName: "play.fill"); Text("Play a game while you wait") }
+                }
+                .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
             }
-            MonoLabel(text: done ? "Ready · tap to reveal" : "Est ~15s · no need to wait",
-                      size: 9.5, tracking: 1.2, color: SK.faint)
+            Text(done ? "Ready · tap to reveal" : "Est ~15s · no need to wait")
+                .cw(.label)
+                .foregroundStyle(Color.muted)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, CW.gutter)
         .padding(.top, 14)
-        .padding(.bottom, 26)
-        .background(SK.bg)
+        .padding(.bottom, 12)
+        .background(Color.paper)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
-    // MARK: - Result popup
+    // MARK: - Results ready (native sheet over whatever is open)
 
-    private var resultPopup: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.5).ignoresSafeArea()
-                .onTapGesture { withAnimation { popupDismissed = true } }
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    BlinkDot(color: SK.accent, size: 7)
-                    MonoLabel(text: "Results Ready", size: 10, tracking: 1.8, color: SK.panel, weight: .semibold)
-                    Spacer()
-                }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(SK.ink)
+    /// Up once when the score lands; Keep playing or a tap outside dismisses it
+    /// for good.
+    private var resultsSheet: Binding<Bool> {
+        Binding(get: { done && !popupDismissed }, set: { if !$0 { popupDismissed = true } })
+    }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Your match score is in.")
-                        .font(PB.serif(25, .bold)).foregroundStyle(SK.ink).fixedSize(horizontal: false, vertical: true)
-                    Text("\(book?.title ?? "Your book") read against your shelf. Your game keeps going — pick it up whenever.")
-                        .font(PB.mono(11)).foregroundStyle(SK.sub).lineSpacing(2)
-                    BruButton(title: "See your score", trailing: "arrow.right", action: onReveal)
-                        .padding(.top, 10)
-                    Button { withAnimation { popupDismissed = true } } label: {
-                        MonoLabel(text: "Keep playing", size: 10.5, tracking: 1.6, color: SK.faint)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 6)
-                }
-                .padding(18)
-                .background(SK.bg)
+    private var resultsReady: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                LiveDot()
+                Text("Results ready").cw(.label).foregroundStyle(Color.ink)
             }
-            .overlay(Rectangle().strokeBorder(SK.line, lineWidth: 2))
-            .background(SK.accent.offset(x: 7, y: 7))
-            .padding(.horizontal, 14)
-            .padding(.bottom, 22)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            Text("Your match score is in.")
+                .cw(.title1)
+                .foregroundStyle(Color.ink)
+                .padding(.top, 10)
+            Text("\(book?.title ?? "Your book") read against your shelf. Your game keeps going — pick it up whenever.")
+                .cw(.callout)
+                .foregroundStyle(Color.ink2)
+                .padding(.top, 8)
+            Button {
+                revealAfterSheet = true
+                popupDismissed = true
+            } label: {
+                HStack(spacing: 8) { Text("See your score"); Image(systemName: "arrow.right") }
+            }
+            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+            .padding(.top, 18)
+            Button("Keep playing") { popupDismissed = true }
+                .buttonStyle(CWButtonStyle(kind: .plain, fullWidth: true))
+                .padding(.top, 4)
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 24)
+        .padding(.top, 30)
+        .padding(.bottom, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sheetHeight = $0 }
+        .presentationDetents([.height(sheetHeight)])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
     }
 
-    // MARK: - Exhausted (free-scan quota used up)
+    // MARK: - Exhausted (free-scan quota used up) and failed
 
     private func exhaustedView(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Image(systemName: "hourglass")
-                .font(.system(size: 28)).foregroundStyle(SK.ink)
-            Text(message).font(PB.serif(18)).foregroundStyle(SK.ink)
-                .multilineTextAlignment(.center).padding(.horizontal, 40)
-            Text("Free readers get 3 scans a month. Plus makes it unlimited.")
-                .font(.system(size: 13)).foregroundStyle(SK.sub)
-                .multilineTextAlignment(.center)
-            BruButton(title: "Get Plus", action: { showPaywall = true }).padding(.horizontal, 40).padding(.top, 6)
-            Button(action: onBack) {
-                MonoLabel(text: "Back", size: 11, tracking: 1.4, color: SK.sub)
+        stopped(icon: "hourglass", title: message,
+                message: "Free readers get 3 scans a month. Plus makes it unlimited.") {
+            Button("Get Plus") { showPaywall = true }
+                .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+            HStack(spacing: 8) {
+                Button("Back", action: onBack).buttonStyle(CWButtonStyle(kind: .plain, size: .sm))
+                Button("Close", action: onClose).buttonStyle(CWButtonStyle(kind: .plain, size: .sm))
             }
-            .buttonStyle(.plain)
-            Button(action: onClose) {
-                MonoLabel(text: "Close", size: 11, tracking: 1.4, color: SK.sub)
-            }
-            .buttonStyle(.plain)
-            Spacer()
+        }
+        .sheet(isPresented: $showPaywall) {
+            PlusPaywallView(feature: .scan,
+                            onUnlocked: { showPaywall = false; onRetry() },
+                            onDismiss: { showPaywall = false })
         }
     }
 
-    // MARK: - Error
-
     private func errorView(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 28)).foregroundStyle(SK.ink)
-            Text(message).font(PB.serif(18)).foregroundStyle(SK.ink)
-                .multilineTextAlignment(.center).padding(.horizontal, 40)
-            BruButton(title: "Try again", action: onRetry).padding(.horizontal, 40)
-            Button(action: onClose) {
-                MonoLabel(text: "Close", size: 11, tracking: 1.4, color: SK.sub)
-            }
-            .buttonStyle(.plain)
-            Spacer()
+        stopped(icon: "exclamationmark.triangle", title: message, message: nil) {
+            Button("Try again", action: onRetry)
+                .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+            Button("Close", action: onClose)
+                .buttonStyle(CWButtonStyle(kind: .plain, size: .sm))
         }
+    }
+
+    private func stopped<Actions: View>(icon: String, title: String, message: String?,
+                                        @ViewBuilder actions: () -> Actions) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 26))
+                .foregroundStyle(Color.ink)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.geist(20, .semibold, relativeTo: .title3))
+                .tracking(-0.4)
+                .foregroundStyle(Color.ink)
+            if let message {
+                Text(message).font(.geist(14, relativeTo: .subheadline)).foregroundStyle(Color.ink2)
+            }
+            actions()
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

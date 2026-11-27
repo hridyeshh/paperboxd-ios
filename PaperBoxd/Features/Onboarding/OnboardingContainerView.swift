@@ -1,50 +1,39 @@
-import Combine
 import SwiftUI
 
-/// Entry point for the post-registration onboarding flow. Replaces the old
-/// single-screen ChooseUsernameView. Hosts the step machine, the stage header,
-/// and the cross-step transitions.
+/// Entry point for the post-registration onboarding flow (AppOnboarding):
+/// name and genres push under a fixed top bar (back + three progress bars);
+/// the first match takes the whole screen.
 struct OnboardingContainerView: View {
     let user: User
     @EnvironmentObject private var appState: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var viewModel: OnboardingViewModel
-    @State private var contentIn = false
 
     init(user: User) {
         self.user = user
         _viewModel = StateObject(wrappedValue: OnboardingViewModel(user: user))
     }
 
+    private var showsTopBar: Bool { viewModel.step == .username || viewModel.step == .genres }
+
     var body: some View {
-        ZStack {
-            BK.paper.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                if viewModel.step != .ahaLoading {
-                    OnboardingStageHeader(step: viewModel.step)
-                    .padding(.horizontal, 26)
-                    .padding(.top, 18)
+        VStack(spacing: 0) {
+            if showsTopBar {
+                OnboardingTopBar(step: viewModel.step, onBack: viewModel.back)
                     .transition(.opacity)
-                }
-
-                stepContent
             }
-            .opacity(contentIn ? 1 : 0)
-            .offset(y: contentIn ? 0 : 28)
+            ZStack { stepContent }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
         }
-        // `$step` publishes before the new value lands, so the screen still
-        // shows the old page here: freeze it and burn it away over the new one.
-        .onReceive(viewModel.$step.dropFirst()) { _ in PageDissolve.cover() }
+        .background(Color.paper.ignoresSafeArea())
+        .animation(reduceMotion ? .easeInOut(duration: CW.d2) : .cwOut(CW.d3), value: viewModel.step)
         .onAppear {
             viewModel.onUsernameSet = { [weak appState] uname in
                 appState?.setOnboardingUsername(uname)
             }
             viewModel.onFinished = { [weak appState] in
                 appState?.finishOnboarding()
-            }
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.85).delay(0.08)) {
-                contentIn = true
             }
             Analytics.track("onboarding_started", metadata: ["entry_step": "username"])
         }
@@ -54,85 +43,131 @@ struct OnboardingContainerView: View {
     private var stepContent: some View {
         switch viewModel.step {
         case .username:
-            UsernameStepView(viewModel: viewModel)
-                .transition(stepTransition)
+            UsernameStepView(viewModel: viewModel).transition(push)
         case .genres:
-            SwipeGenresStepView(viewModel: viewModel)
-                .transition(stepTransition)
+            GenresStepView(viewModel: viewModel).transition(push)
         case .ahaLoading:
-            AhaLoadingView(genres: Genre.all.filter { viewModel.selectedGenres.contains($0.id) }.map(\.label))
-                .transition(stepTransition)
+            AhaLoadingView().transition(.opacity)
         case .ahaReveal:
-            AhaRevealView(viewModel: viewModel)
-                .transition(stepTransition)
+            AhaRevealView(viewModel: viewModel).transition(.opacity)
         }
     }
 
-    /// The swap underneath the dissolve is instant so the burnt hole only ever
-    /// shows the new page. Reduce Motion skips the dissolve, so fade instead.
-    private var stepTransition: AnyTransition { reduceMotion ? .opacity : .identity }
+    /// Forward slides in from the trailing edge; back reverses.
+    private var push: AnyTransition {
+        if reduceMotion { return .opacity }
+        return viewModel.movingBack
+            ? .asymmetric(insertion: .move(edge: .leading), removal: .move(edge: .trailing))
+            : .asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading))
+    }
 }
 
-// MARK: - Stage header
+// MARK: - Top bar
 
-struct OnboardingStageHeader: View {
+/// Glass back circle plus three 4 pt bars (name, genres, first match). A bar
+/// fills to 50% on entering its step and to 100% on Continue, d4 e-out.
+private struct OnboardingTopBar: View {
     let step: OnboardingViewModel.Step
+    let onBack: () -> Void
+    @State private var entered = false
 
-    /// Signup is step 1 of the shared 3-step run; onboarding picks up at 2.
-    private var subStep: Int? {
-        switch step {
-        case .username: return 2
-        case .genres:   return 3
-        default:        return nil
-        }
+    private var fills: [CGFloat] {
+        guard entered else { return [0, 0, 0] }
+        return step == .username ? [0.5, 0, 0] : [1, 0.5, 0]
     }
 
     var body: some View {
-        if let subStep {
-            PBStepHeader(step: subStep)
+        HStack(spacing: 12) {
+            Button(action: onBack) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.ink)
+                    .frame(width: 44, height: 44)
+                    .cwGlassCircle()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back")
+            // Nothing sits behind the name step; keep the slot so the bars stay put.
+            .opacity(step == .genres ? 1 : 0)
+            .disabled(step != .genres)
+            .accessibilityHidden(step != .genres)
+
+            HStack(spacing: 6) {
+                ForEach(0..<3, id: \.self) { i in
+                    Capsule().fill(Color.surface3)
+                        .overlay(alignment: .leading) {
+                            GeometryReader { geo in
+                                Capsule().fill(Color.ink).frame(width: geo.size.width * fills[i])
+                            }
+                        }
+                        .frame(height: 4)
+                }
+            }
+            .animation(.cwOut(CW.d4), value: fills)
+            .accessibilityElement()
+            .accessibilityLabel("Step \(step == .username ? 1 : 2) of 3")
         }
+        .padding(.horizontal, CW.gutter)
+        .frame(height: 56)
+        .onAppear { entered = true }
     }
 }
 
-// MARK: - Shared light-theme components
+// MARK: - Shared pieces
 
-/// Crimson CTA plate on the paper onboarding ground.
-struct OnboardingPrimaryButton: View {
+/// Title 1 (line breaks kept) over a muted callout.
+struct OnboardingHeader: View {
     let title: String
-    var isLoading: Bool = false
-    var isEnabled: Bool = true
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).cw(.title1).foregroundStyle(Color.ink)
+            Text(subtitle).cw(.callout).foregroundStyle(Color.muted)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 12)
+        .padding(.bottom, 22)
+    }
+}
+
+/// The bar every step ends on: a note on the left, Continue on the right,
+/// blurred paper with a hairline on top. Sits in the bottom safe area, so it
+/// rides up with the keyboard.
+struct OnboardingBar: View {
+    let note: String
+    var title = "Continue"
+    var isEnabled = true
+    var isLoading = false
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                if isLoading {
-                    ProgressView().tint(BK.cream)
-                } else {
-                    HStack(spacing: 8) {
-                        Text(title)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .font(.system(size: 14.5, weight: .semibold))
-                }
-            }
-            .foregroundStyle(BK.cream)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .opacity(isEnabled ? 1 : 0.45)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { noteText; Spacer(minLength: 0); button }
+            VStack(alignment: .leading, spacing: 10) { noteText; button }
         }
-        .buttonStyle(BrutalButtonStyle(fill: BK.ink, borderWidth: 2))
-        .disabled(!isEnabled || isLoading)
-        .animation(.easeInOut(duration: 0.18), value: isEnabled)
-        .animation(.easeInOut(duration: 0.18), value: isLoading)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay(Color.paper.opacity(0.88))
+                .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
-}
 
-func onboardingFieldLabel(_ text: String) -> some View {
-    Text(text)
-        .font(.system(size: 11, weight: .medium, design: .monospaced))
-        .textCase(.uppercase)
-        .kerning(1.2)
-        .foregroundStyle(BK.muted)
+    private var noteText: some View {
+        Text(note).cw(.footnote).foregroundStyle(Color.muted)
+    }
+
+    private var button: some View {
+        Button(action: action) {
+            Text(title).frame(minWidth: 106) // 150 wide with the pill's padding
+        }
+        .buttonStyle(CWButtonStyle(loading: isLoading))
+        .disabled(!isEnabled || isLoading)
+        .fixedSize()
+    }
 }

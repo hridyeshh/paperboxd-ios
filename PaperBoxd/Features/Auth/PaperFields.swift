@@ -1,176 +1,247 @@
 import SwiftUI
 
-/// Warm-paper "front door" kit — shared by Login/Register/OTP. PaperBoxd's own
-/// brand (same BK tokens as home, book pages) softened into rounded cards and
-/// a floating illustrated hero, inspired by Headspace's icon-in-a-card
-/// onboarding. Matches the rest of the app instead of diverging into a dark
-/// canvas.
-enum WarmKit {
-    static let field = Color.white.opacity(0.6)
-    static let fieldBorder = BK.ink.opacity(0.12)
-    static let fieldBorderFocus = BK.ink.opacity(0.4)
-    static let error = BK.accent
-    static let success = Color(red: 0.15, green: 0.55, blue: 0.32)
-}
+// The front-door kit (AppAuth, AppOnboarding): quiet paper pages, hairline
+// fields with an ink focus ring, one line under the field that failed.
 
-func warmSerif(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
-    .system(size: size, weight: weight, design: .serif)
-}
+// MARK: - Page
 
-// MARK: - Floating hero: icon card + drifting particles
+/// A pushed auth page: Title 1 + callout header, a 16 pt form column, and an
+/// optional footer that sits at the bottom until the form outgrows the screen.
+struct AuthPage<Form: View, Footer: View>: View {
+    let title: String
+    let subtitle: Text
+    @ViewBuilder let form: Form
+    @ViewBuilder let footer: Footer
 
-private struct Drift: ViewModifier {
-    var delay: Double
-    var duration: Double
-    func body(content: Content) -> some View {
-        content.modifier(DriftAnimator(delay: delay, duration: duration))
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title).cw(.title1).foregroundStyle(Color.ink)
+                        subtitle.cw(.callout).foregroundStyle(Color.muted)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .padding(.bottom, 18)
+
+                    VStack(alignment: .leading, spacing: 16) { form }
+
+                    Spacer(minLength: 24)
+                    footer.frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 14)
+                .frame(minHeight: geo.size.height, alignment: .top)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(Color.paper)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarRole(.editor) // back button is the chevron alone
     }
 }
 
-private struct DriftAnimator: ViewModifier {
-    var delay: Double
-    var duration: Double
-    @State private var animate = false
+extension AuthPage where Footer == EmptyView {
+    init(title: String, subtitle: Text, @ViewBuilder form: () -> Form) {
+        self.init(title: title, subtitle: subtitle, form: form, footer: { EmptyView() })
+    }
+}
 
-    func body(content: Content) -> some View {
-        content
-            .offset(y: animate ? -10 : 0)
-            .rotationEffect(.degrees(animate ? 6 : 0))
-            .opacity(animate ? 0.9 : 0.5)
-            .onAppear {
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    withAnimation(.easeInOut(duration: duration).repeatForever(autoreverses: true)) {
-                        animate = true
-                    }
+/// "New here? **Create an account**" — one 44 pt button, muted then ink.
+struct AuthFooterLink: View {
+    let prompt: String
+    let link: String
+    let perform: () -> Void
+
+    var body: some View {
+        Button(action: perform) {
+            (Text(prompt + " ").foregroundStyle(Color.muted)
+             + Text(link).font(.geist(15, .semibold, relativeTo: .callout)).foregroundStyle(Color.ink))
+                .font(.geist(15, relativeTo: .callout))
+                .multilineTextAlignment(.center)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Field
+
+/// A labelled field: 13/600 label (with an optional accessory such as
+/// "Forgot?"), the 52 pt surface box, and one line below — the hint, or the
+/// error in danger with a danger ring. `shake` bumps replay the error shake.
+struct CWField<Box: View, Accessory: View>: View {
+    let label: String
+    var hint: String?
+    var hintTone: Color = .muted
+    var error: String?
+    var shake = 0
+    var isFocused: Bool
+    @ViewBuilder let accessory: Accessory
+    @ViewBuilder let box: Box
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label).font(.geist(13, .semibold, relativeTo: .footnote)).foregroundStyle(Color.ink)
+                Spacer(minLength: 8)
+                accessory
+            }
+            box
+                .font(.geist(16, relativeTo: .body))
+                .foregroundStyle(Color.ink)
+                .tint(Color.ink)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 52)
+                .background(Color.surface, in: shape)
+                .overlay {
+                    shape.strokeBorder(error != nil ? Color.danger : isFocused ? Color.ink : Color.line2,
+                                       lineWidth: error != nil || isFocused ? 1.5 : 1)
+                }
+                .shake(trigger: shake)
+                .animation(.cwOut(CW.d1), value: isFocused)
+            if let line = error ?? hint {
+                Text(line)
+                    .font(.geist(13, relativeTo: .footnote))
+                    .foregroundStyle(error != nil ? Color.danger : hintTone)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+extension CWField where Accessory == EmptyView {
+    init(_ label: String, hint: String? = nil, hintTone: Color = .muted, error: String? = nil,
+         shake: Int = 0, isFocused: Bool, @ViewBuilder box: () -> Box) {
+        self.init(label: label, hint: hint, hintTone: hintTone, error: error, shake: shake,
+                  isFocused: isFocused, accessory: { EmptyView() }, box: box)
+    }
+}
+
+/// The muted placeholder every field uses.
+func fieldPrompt(_ text: String) -> Text { Text(text).foregroundStyle(Color.muted) }
+
+/// Password box content: secure or plain text plus a "Show" / "Hide" toggle.
+struct PasswordBox<Focus: Hashable>: View {
+    let label: String
+    let placeholder: String
+    @Binding var text: String
+    var focus: FocusState<Focus?>.Binding
+    let field: Focus
+    var newPassword = false
+    let onSubmit: () -> Void
+    @State private var reveal = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if reveal {
+                    TextField(label, text: $text, prompt: fieldPrompt(placeholder))
+                } else {
+                    SecureField(label, text: $text, prompt: fieldPrompt(placeholder))
                 }
             }
-    }
-}
-
-struct BookHero: View {
-    var compact: Bool = false
-    @State private var cardIn = false
-
-    var body: some View {
-        ZStack {
-            Text("✦").font(.system(size: 16)).foregroundStyle(BK.ochre)
-                .modifier(Drift(delay: 0, duration: 3.2))
-                .offset(x: -34, y: -30)
-            Text("❋").font(.system(size: 12)).foregroundStyle(BK.crimson.opacity(0.7))
-                .modifier(Drift(delay: 0.6, duration: 2.6))
-                .offset(x: 32, y: -22)
-            Text("✧").font(.system(size: 14)).foregroundStyle(BK.forest.opacity(0.6))
-                .modifier(Drift(delay: 1.1, duration: 3.6))
-                .offset(x: -30, y: 28)
-            Text("•").font(.system(size: 18)).foregroundStyle(BK.ochre.opacity(0.7))
-                .modifier(Drift(delay: 0.3, duration: 2.9))
-                .offset(x: 34, y: 26)
-
-            Circle()
-                .fill(BK.ochre.opacity(0.28))
-                .frame(width: 74, height: 74)
-                .blur(radius: 18)
-
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(BK.card)
-                .frame(width: 64, height: 64)
-                .shadow(color: BK.ink.opacity(0.12), radius: 14, x: 0, y: 8)
-                .overlay(
-                    Circle()
-                        .fill(BK.crimson)
-                        .frame(width: 44, height: 44)
-                        .overlay(
-                            Image(systemName: "book.fill")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(BK.cream)
-                        )
-                )
-                .scaleEffect(cardIn ? 1 : 0.7)
-                .opacity(cardIn ? 1 : 0)
-                .rotationEffect(.degrees(cardIn ? 0 : -6))
-        }
-        .frame(width: compact ? 96 : 112, height: compact ? 96 : 112)
-        .onAppear {
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.68).delay(0.05)) {
-                cardIn = true
-            }
-        }
-    }
-}
-
-// MARK: - Fields
-
-struct PaperTextField: View {
-    let title: String
-    @Binding var text: String
-    var keyboard: UIKeyboardType = .default
-    var contentType: UITextContentType? = nil
-    var autocapitalisation: TextInputAutocapitalization = .never
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        TextField("", text: $text, prompt: Text(title).foregroundColor(BK.muted.opacity(0.6)))
-            .keyboardType(keyboard)
-            .textContentType(contentType)
-            .textInputAutocapitalization(autocapitalisation)
+            .textContentType(newPassword ? .newPassword : .password)
+            .textInputAutocapitalization(.never)
             .autocorrectionDisabled(true)
-            .foregroundStyle(BK.ink)
-            .focused($isFocused)
-            .padding(.horizontal, 14)
-            .frame(height: 50)
-            .background(WarmKit.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(isFocused ? WarmKit.fieldBorderFocus : WarmKit.fieldBorder, lineWidth: 1.3)
-            )
-            .animation(.easeInOut(duration: 0.18), value: isFocused)
+            .focused(focus, equals: field)
+            .submitLabel(.go)
+            .onSubmit(onSubmit)
+            .frame(minHeight: 52)
+
+            Button(reveal ? "Hide" : "Show") { reveal.toggle() }
+                .font(.geist(13, .semibold, relativeTo: .footnote))
+                .foregroundStyle(Color.muted)
+                .frame(minHeight: 44)
+                .accessibilityLabel(reveal ? "Hide password" : "Show password")
+        }
     }
 }
 
-struct PaperSecureField: View {
-    let title: String
-    @Binding var text: String
-    var showText: Bool = false
-    @FocusState private var isFocused: Bool
+// MARK: - Buttons and lines
+
+/// "Continue with Google" to Google's iOS branding guidelines: the four-colour
+/// G at 20 pt, a neutral pill with Google's own stroke and text colours.
+/// ponytail: Geist stands in for Roboto Medium so the app ships one family.
+struct GoogleButton: View {
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Group {
-            if showText {
-                TextField("", text: $text, prompt: Text(title).foregroundColor(BK.muted.opacity(0.6)))
-                    .textContentType(.password)
-            } else {
-                SecureField("", text: $text, prompt: Text(title).foregroundColor(BK.muted.opacity(0.6)))
-                    .textContentType(.password)
+        let dark = scheme == .dark
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image("GoogleLogo").resizable().scaledToFit().frame(width: 20, height: 20)
+                Text("Continue with Google")
             }
+            .font(.geist(16, .medium, relativeTo: .body))
+            .foregroundStyle(Color(rgb: dark ? 0xE3E3E3 : 0x1F1F1F))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Color(rgb: dark ? 0x131314 : 0xFFFFFF), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color(rgb: dark ? 0x8E918F : 0x747775), lineWidth: 1))
+            .contentShape(Capsule())
         }
-        .autocorrectionDisabled(true)
-        .textInputAutocapitalization(.never)
-        .foregroundStyle(BK.ink)
-        .focused($isFocused)
-        .padding(.horizontal, 14)
-        .padding(.trailing, 40)
-        .frame(height: 50)
-        .background(WarmKit.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isFocused ? WarmKit.fieldBorderFocus : WarmKit.fieldBorder, lineWidth: 1.3)
-        )
-        .animation(.easeInOut(duration: 0.18), value: isFocused)
+        .buttonStyle(ScaleButtonStyle())
     }
 }
 
-// MARK: - Buttons
+/// "or" between two hairlines.
+struct OrDivider: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Rectangle().fill(Color.line).frame(height: 1)
+            Text("or").font(.geist(13, relativeTo: .footnote)).foregroundStyle(Color.muted)
+            Rectangle().fill(Color.line).frame(height: 1)
+        }
+        .accessibilityHidden(true)
+    }
+}
 
-struct WarmPrimaryButtonStyle: ButtonStyle {
-    var enabled: Bool = true
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background(BK.ink, in: Capsule())
-            .opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.35)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.easeInOut(duration: 0.12), value: configuration.isPressed)
+/// The underlined text link (`a-link`): 15/600 ink, Line 2 underline, 44 pt tall.
+struct CWLinkButton: View {
+    let title: String
+    var color: Color = .ink
+    let action: () -> Void
+
+    init(_ title: String, color: Color = .ink, action: @escaping () -> Void) {
+        self.title = title
+        self.color = color
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.geist(15, .semibold, relativeTo: .callout))
+                .underline(color: color.opacity(0.35))
+                .foregroundStyle(color)
+                .multilineTextAlignment(.center)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A confirmation line on surface with a hairline (the reset-link note).
+struct AuthNotice: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold))
+            Text(text).font(.geist(14, relativeTo: .subheadline))
+        }
+        .foregroundStyle(Color.ink)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -182,102 +253,34 @@ struct ScaleButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Entrance / error motion (shared across Login, Register, OTP)
-
-/// Fade + rise-in, gated by a shared `appear` flag with a per-element delay —
-/// turns a card from one flat slide-in into fields arriving in sequence.
-struct RevealEffect: ViewModifier {
-    var appear: Bool
-    var delay: Double
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(appear ? 1 : 0)
-            .offset(y: appear ? 0 : 14)
-            .animation(.spring(response: 0.5, dampingFraction: 0.86).delay(delay), value: appear)
-    }
-}
+// MARK: - Error shake
 
 struct ShakeValues { var x: CGFloat = 0 }
 
-/// Horizontal shake, keyframe-driven — fires once per `trigger` bump (e.g. a
-/// new auth error).
+/// The 6 pt, 0.36 s error shake (`auShake`); fires once per `trigger` bump.
+/// Reduced motion: no shake, the danger ring and line carry it.
 struct ShakeEffect: ViewModifier {
     var trigger: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.keyframeAnimator(initialValue: ShakeValues(), trigger: trigger) { view, val in
-            view.offset(x: val.x)
+        let still = reduceMotion // the animator's closure is Sendable
+        return content.keyframeAnimator(initialValue: ShakeValues(), trigger: trigger) { view, val in
+            view.offset(x: still ? 0 : val.x)
         } keyframes: { _ in
             KeyframeTrack(\.x) {
-                LinearKeyframe(-8, duration: 0.05)
-                LinearKeyframe(8, duration: 0.05)
-                LinearKeyframe(-6, duration: 0.05)
-                LinearKeyframe(6, duration: 0.05)
-                LinearKeyframe(-3, duration: 0.05)
-                LinearKeyframe(0, duration: 0.05)
+                LinearKeyframe(-6, duration: 0.07)
+                LinearKeyframe(5, duration: 0.07)
+                LinearKeyframe(-3, duration: 0.07)
+                LinearKeyframe(2, duration: 0.07)
+                LinearKeyframe(0, duration: 0.08)
             }
         }
     }
 }
 
 extension View {
-    func reveal(_ appear: Bool, delay: Double) -> some View {
-        modifier(RevealEffect(appear: appear, delay: delay))
-    }
-
     func shake(trigger: Int) -> some View {
         modifier(ShakeEffect(trigger: trigger))
     }
 }
-
-// MARK: - OTP segmented input
-
-struct PaperOTPBox: View {
-    let digit: String
-    let isActive: Bool
-
-    var body: some View {
-        Text(digit)
-            .contentTransition(.numericText())
-            .font(.system(size: 24, weight: .semibold, design: .monospaced))
-            .foregroundStyle(BK.ink)
-            .frame(width: 46, height: 56)
-            .background(BK.field)
-            .overlay(Rectangle().stroke(isActive ? BK.ink : BK.ink.opacity(0.30), lineWidth: 2))
-            .animation(.spring(response: 0.3, dampingFraction: 0.5), value: digit)
-            .animation(.easeInOut(duration: 0.15), value: isActive)
-    }
-}
-
-// MARK: - Back row
-
-/// Back chevron + mono label: `PBStepHeader`'s top row for pages that aren't
-/// a numbered signup step (sign-in, code entry).
-struct PaperBackHeader: View {
-    let title: String
-    let onBack: () -> Void
-
-    var body: some View {
-        Button(action: onBack) {
-            HStack(spacing: 8) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(BK.ink)
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .kerning(1.4)
-                    .foregroundStyle(BK.muted)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Back")
-    }
-}
-
-/// Good-enough shape check for auth email fields — not full RFC validation,
-/// the backend is the source of truth on submit.
-func looksLikeEmail(_ s: String) -> Bool {
-    s.contains("@") && s.split(separator: "@").last?.contains(".") == true
-}
-

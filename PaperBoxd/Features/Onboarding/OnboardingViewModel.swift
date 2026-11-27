@@ -2,9 +2,8 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// Drives the multi-step onboarding flow: username → genres (swipe) →
-/// aha-loading → aha-reveal. Three visible steps, to match the signup step
-/// counter (signup is step 1, this flow is steps 2–3).
+/// Drives the onboarding flow (AppOnboarding): name → genres → first match
+/// (loading, then the reveal); the tempo sheet follows on the first Home.
 @MainActor
 final class OnboardingViewModel: ObservableObject {
     enum Step: Equatable {
@@ -24,6 +23,9 @@ final class OnboardingViewModel: ObservableObject {
 
     // Navigation
     @Published var step: Step = .username
+    /// Which way the pages slide: set one render before `step` changes, so the
+    /// leaving page already carries the new direction (see `go(to:back:)`).
+    @Published private(set) var movingBack = false
 
     // Username step
     @Published var username: String = ""
@@ -92,14 +94,14 @@ final class OnboardingViewModel: ObservableObject {
             availability = .idle
             return
         }
-        if !isLocallyValid(trimmed) {
-            availability = .taken(reason: "3–50 chars, letters / numbers / _ / - only.")
+        if !Username.isValid(trimmed) {
+            availability = .taken(reason: Username.rule)
             return
         }
 
         availability = .checking
         debounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: 400_000_000)
             if Task.isCancelled { return }
             await self?.check(trimmed)
         }
@@ -114,10 +116,9 @@ final class OnboardingViewModel: ObservableObject {
             )
             if self.username != username { return } // user typed more
             availability = resp.available ? .available : .taken(reason: resp.reason)
-        } catch let e as APIError {
-            availability = .error(e.errorDescription ?? "Could not check username.")
         } catch {
-            availability = .error(error.localizedDescription)
+            if self.username != username { return }
+            availability = .error("Could not check username.")
         }
     }
 
@@ -217,6 +218,12 @@ final class OnboardingViewModel: ObservableObject {
         Task { await loadAha() }
     }
 
+    /// Genres → name, from the back button or the edge swipe.
+    func back() {
+        guard step == .genres else { return }
+        go(to: .username, back: true)
+    }
+
     func toggleGenre(_ id: String) {
         if let i = selectedGenres.firstIndex(of: id) {
             selectedGenres.remove(at: i)
@@ -314,16 +321,15 @@ final class OnboardingViewModel: ObservableObject {
 
     // MARK: - Helpers
 
-    private func advance(to next: Step) {
-        errorMessage = nil
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
-            step = next
-        }
-    }
+    private func advance(to next: Step) { go(to: next) }
 
-    private func isLocallyValid(_ s: String) -> Bool {
-        guard (3...50).contains(s.count) else { return false }
-        return s.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil
+    /// The container animates `step`. A removed page keeps the transition it
+    /// last rendered with, so a change of direction lands one runloop early.
+    private func go(to next: Step, back: Bool = false) {
+        errorMessage = nil
+        guard back != movingBack else { step = next; return }
+        movingBack = back
+        DispatchQueue.main.async { self.step = next }
     }
 }
 

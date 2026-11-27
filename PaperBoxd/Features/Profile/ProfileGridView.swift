@@ -1,100 +1,110 @@
 import SwiftUI
 
-// MARK: - Favourite Four (standalone section above tabs)
+// AppProfile 01–05: Top 4, and the four tabs' content.
+
+/// Four columns of covers, 10 apart, the way the board lays out every
+/// profile grid.
+private let profileColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+
+// MARK: - Top 4
 
 struct FavouriteFourView: View {
     let books: [FavoriteBook]
+    /// "Four books I love." on your own profile, "Omar's four." on others.
     let title: String
 
-    private var filledCount: Int { min(books.count, 4) }
-    private var emptyCount: Int { max(0, 4 - filledCount) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(eyebrow: "Favourites", title: title)
-                .padding(.horizontal, 20)
-
-            HStack(alignment: .top, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Top 4").cw(.label).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader)
+            Text(title).cw(.footnote).foregroundStyle(Color.muted).padding(.top, -6)
+            LazyVGrid(columns: profileColumns, spacing: 10) {
                 ForEach(Array(books.prefix(4))) { fav in
                     NavigationLink(value: fav.bookID) {
-                        VStack(spacing: 5) {
-                            GridCoverCell(url: fav.coverURL)
-                            if let note = fav.note?.trimmingCharacters(in: .whitespacesAndNewlines),
-                               !note.isEmpty {
-                                Text(note)
-                                    .font(PB.mono(8.5))
-                                    .tracking(0.5)
-                                    .foregroundStyle(Color("TextSecondary"))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }
+                        GridCoverCell(url: fav.coverURL, title: fav.title)
+                            .bookZoomSource(fav.bookID)
                     }
                     .buttonStyle(.plain)
-                }
-                ForEach(0..<emptyCount, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color("Surface"))
-                        .aspectRatio(2/3, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
+                    .accessibilityLabel(fav.title)
                 }
             }
-            .padding(.horizontal, 20)
         }
+        .padding(.horizontal, CW.gutter)
     }
 }
 
-// MARK: - Shelf tab (3-col grid)
+// MARK: - Bookshelf tab
 
 struct ShelfGridView: View {
     let books: [BookWithStatus]
     let isLoading: Bool
-    /// When set, caps the grid (the profile tab shows 3×3) and swaps infinite
-    /// pagination for a Show More button. `nil` = full paginated grid.
+    /// When set, caps the grid (the profile tab shows 4×3) and swaps infinite
+    /// pagination for a Show more button. `nil` = full paginated grid.
     var limit: Int? = nil
     /// Pushed when "Show more" is tapped. A navigation *value*, not a
     /// closure setting state — see ShowMoreLink.
     var showMore: ProfileView.FullList? = nil
     var onAppearItem: (BookWithStatus) async -> Void
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
-
     var body: some View {
         if books.isEmpty && !isLoading {
             EmptyTabState(icon: "books.vertical", message: "No books read yet")
         } else {
-            VStack(spacing: 0) {
-                LazyVGrid(columns: columns, spacing: 8) {
+            VStack(spacing: 16) {
+                LazyVGrid(columns: profileColumns, spacing: 14) {
                     ForEach(limit.map { Array(books.prefix($0)) } ?? books) { item in
                         NavigationLink(value: item.id) {
-                            GridCoverCell(url: item.coverURL)
+                            VStack(spacing: 5) {
+                                GridCoverCell(url: item.coverURL, title: item.title)
+                                    .bookZoomSource(item.id)
+                                if let r = item.rating, r > 0 { MiniStars(rating: r) }
+                            }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(item.rating.map { "\(item.title), \($0) stars" } ?? item.title)
                         .onAppear {
                             if limit == nil { Task { await onAppearItem(item) } }
                         }
                     }
-                    if isLoading {
-                        ForEach(0..<6, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color("Surface"))
-                                .aspectRatio(2/3, contentMode: .fit)
-                                .pbShimmer()
-                        }
-                    }
+                    if isLoading { CoverSkeletons() }
                 }
                 if let limit, let showMore, books.count > limit {
                     ShowMoreLink(value: showMore)
-                        .padding(.top, 16)
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, CW.gutter)
             .padding(.top, 16)
         }
     }
 }
 
-// MARK: - Thoughts tab (Twitter-style rows)
+/// Your stars under a shelf cover: 10 pt, ink.
+private struct MiniStars: View {
+    let rating: Int
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(1...5, id: \.self) { i in
+                Image(systemName: i <= rating ? "star.fill" : "star")
+                    .font(.system(size: 8))
+                    .foregroundStyle(i <= rating ? Color.ink : Color.line2)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Six shimmering cover slots while a grid page loads.
+private struct CoverSkeletons: View {
+    var body: some View {
+        ForEach(0..<8, id: \.self) { _ in
+            RoundedRectangle(cornerRadius: CW.coverRadius, style: .continuous)
+                .fill(Color.surface2)
+                .aspectRatio(2 / 3, contentMode: .fit)
+                .pbShimmer()
+        }
+    }
+}
+
+// MARK: - Thoughts tab
 
 struct DiaryListView: View {
     let entries: [DiaryEntry]
@@ -119,97 +129,19 @@ struct DiaryListView: View {
                     )
                     .onTapGesture { onOpen(entry) }
                     .overlay(alignment: .top) {
-                        if idx > 0 { Rectangle().fill(Color("Border")).frame(height: 1) }
+                        if idx > 0 { Rectangle().fill(Color.line).frame(height: 1) }
                     }
                     .onAppear { Task { await onAppearItem(entry) } }
                 }
                 if isLoading { PBSpinner().padding(.vertical, 16) }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, CW.gutter)
             .padding(.top, 8)
         }
     }
 }
 
-struct DiaryEntryRow: View {
-    let entry: DiaryEntry
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if let book = entry.book {
-                BookCoverView(url: book.coverURL, width: 44, cornerRadius: 4)
-            } else {
-                RoundedRectangle(cornerRadius: 4).fill(Color("Surface")).frame(width: 44, height: 66)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(entry.book?.title ?? entry.title ?? "Untitled")
-                        .font(PB.serif(14.5))
-                        .foregroundStyle(Color("TextPrimary"))
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(relativeDate(entry.createdAt))
-                        .font(PB.mono(9.5))
-                        .tracking(1)
-                        .foregroundStyle(Color("TextSecondary"))
-                }
-
-                if !entry.plainTextPreview.isEmpty {
-                    Text("“\(entry.plainTextPreview)”")
-                        .font(PB.serifItalic(13.5))
-                        .foregroundStyle(Color("TextPrimary").opacity(0.72))
-                        .lineSpacing(2)
-                        .lineLimit(3)
-                }
-
-                HStack(spacing: 8) {
-                    if let rating = entry.rating { stars(rating) }
-                    if let cat = entry.book?.categories.first {
-                        moodPill(cat)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 14)
-    }
-
-    private func stars(_ r: Int) -> some View {
-        HStack(spacing: 2) {
-            ForEach(1...5, id: \.self) { i in
-                Image(systemName: i <= r ? "star.fill" : "star")
-                    .font(.system(size: 9))
-                    .foregroundStyle(i <= r ? Color("Accent") : Color("TextSecondary").opacity(0.5))
-            }
-        }
-    }
-
-    private func moodPill(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(Color("Accent"))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Color("Accent").opacity(0.12))
-            .clipShape(Capsule())
-            .lineLimit(1)
-    }
-
-    private func relativeDate(_ s: String) -> String {
-        let df = ISO8601DateFormatter()
-        df.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = df.date(from: s) ?? {
-            df.formatOptions = [.withInternetDateTime]
-            return df.date(from: s)
-        }()
-        guard let d = date else { return "" }
-        let out = DateFormatter()
-        out.dateFormat = "MMM d"
-        return out.string(from: d).uppercased()
-    }
-}
-
-// MARK: - Lists tab (horizontal rail of cover-mosaic cards)
+// MARK: - Lists tab
 
 struct ListsTabView: View {
     let ownLists: [ReadingList]
@@ -218,141 +150,107 @@ struct ListsTabView: View {
     var username: String = ""
     var onCreate: () -> Void = {}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if isOwnProfile {
-                Button(action: onCreate) {
-                    Label("New list", systemImage: "plus")
-                        .font(PB.mono(12, .medium))
-                        .tracking(1)
-                        .foregroundStyle(Color("TextPrimary"))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color("TextPrimary"), lineWidth: 1.5)
-                        )
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 20)
-            }
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
 
-            if ownLists.isEmpty && savedLists.isEmpty {
-                EmptyTabState(icon: "list.bullet",
-                              message: isOwnProfile ? "Create your first list" : "No lists yet")
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if ownLists.isEmpty && savedLists.isEmpty && !isOwnProfile {
+                EmptyTabState(icon: "list.bullet", message: "No lists yet")
             } else {
-                if !ownLists.isEmpty { listSection("Made", ownLists) }
-                if !savedLists.isEmpty { listSection("Saved", savedLists) }
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                    ForEach(ownLists) { listLink($0) }
+                    if isOwnProfile { newListTile }
+                }
+                if !savedLists.isEmpty {
+                    Text("Saved").cw(.label).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        ForEach(savedLists) { listLink($0) }
+                    }
+                }
             }
         }
+        .padding(.horizontal, CW.gutter)
         .padding(.top, 16)
     }
 
-    private func listSection(_ eyebrow: String, _ lists: [ReadingList]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Eyebrow(text: eyebrow).padding(.horizontal, 20)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(lists) { list in
-                        NavigationLink(value: ListNav(listId: list.id, username: list.username)) {
-                            ReadingListCard(list: list)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 20)
+    private func listLink(_ list: ReadingList) -> some View {
+        NavigationLink(value: ListNav(listId: list.id, username: list.username)) {
+            ListCollageCard(list: list)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var newListTile: some View {
+        Button(action: onCreate) {
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.line2, lineWidth: 1.5)
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay(Image(systemName: "plus").font(.system(size: 22)).foregroundStyle(Color.muted))
+                caption("New list", "Collect anything")
             }
         }
+        .buttonStyle(.plain)
     }
 }
 
-struct ReadingListCard: View {
+/// A list as a collage of its first four covers, then name and meta.
+struct ListCollageCard: View {
     let list: ReadingList
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { i in
-                    if i < list.coverURLs.count {
-                        BookCoverView(url: list.coverURLs[i], width: 41, cornerRadius: 3)
-                    } else {
-                        RoundedRectangle(cornerRadius: 3).fill(Color("Background"))
-                            .frame(width: 41, height: 61)
-                    }
-                }
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(list.title)
-                    .font(PB.serif(13))
-                    .foregroundStyle(Color("TextPrimary"))
-                    .lineLimit(1)
-                HStack(spacing: 4) {
-                    if list.isPrivate {
-                        Image(systemName: "lock.fill").font(.system(size: 8))
-                            .foregroundStyle(Color("TextSecondary"))
-                    }
-                    Text("\(list.bookCount) books")
-                        .font(PB.mono(9.5))
-                        .foregroundStyle(Color("TextSecondary"))
-                }
-            }
-            .padding(.horizontal, 4)
-            .padding(.bottom, 4)
+            ListCollage(urls: list.coverURLs)
+            caption(list.title, (list.isPrivate ? "Private · " : "") + "\(list.bookCount) books")
         }
-        .frame(width: 140)
-        .padding(6)
-        .background(Color("Surface"))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 
-// MARK: - TBR tab (3-col grid, same format as the bookshelf)
+private func caption(_ title: String, _ meta: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.geist(14, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink).lineLimit(1)
+        Text(meta).font(.geist(12, relativeTo: .caption)).foregroundStyle(Color.muted).lineLimit(1)
+    }
+}
+
+// MARK: - TBR tab
 
 struct TBRGridView: View {
     let items: [TBRItem]
     var isLoading: Bool = false
     var emptyMessage: String = "Nothing on the TBR list"
-    /// Same semantics as `ShelfGridView.limit` — 3×3 cap on the profile tab.
+    /// Same semantics as `ShelfGridView.limit`.
     var limit: Int? = nil
-    /// Pushed when "Show more" is tapped. A navigation *value*, not a
-    /// closure setting state — see ShowMoreLink.
+    /// Pushed when "Show more" is tapped (see ShowMoreLink).
     var showMore: ProfileView.FullList? = nil
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
 
     var body: some View {
         if items.isEmpty && !isLoading {
             EmptyTabState(icon: "bookmark", message: emptyMessage)
         } else {
-            VStack(spacing: 0) {
-                LazyVGrid(columns: columns, spacing: 8) {
+            VStack(spacing: 16) {
+                LazyVGrid(columns: profileColumns, spacing: 14) {
                     ForEach(limit.map { Array(items.prefix($0)) } ?? items) { item in
                         NavigationLink(value: item.bookID) {
-                            GridCoverCell(url: item.book.coverURL)
+                            GridCoverCell(url: item.book.coverURL, title: item.book.title)
+                                .bookZoomSource(item.bookID)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(item.book.title)
                     }
-                    if isLoading {
-                        ForEach(0..<6, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color("Surface"))
-                                .aspectRatio(2/3, contentMode: .fit)
-                                .pbShimmer()
-                        }
-                    }
+                    if isLoading { CoverSkeletons() }
                 }
                 if let limit, let showMore, items.count > limit {
                     ShowMoreLink(value: showMore)
-                        .padding(.top, 16)
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, CW.gutter)
             .padding(.top, 16)
         }
     }
 }
 
-/// Full-width brutalist "show more" — mono caps with a hard ink border.
 /// "Show more" as a navigation value rather than a state flag.
 ///
 /// It used to set `@State fullList`, which drove a
@@ -365,87 +263,8 @@ struct ShowMoreLink<V: Hashable>: View {
     let value: V
 
     var body: some View {
-        NavigationLink(value: value) { ShowMoreLabel() }
-            .buttonStyle(.plain)
-    }
-}
-
-private struct ShowMoreLabel: View {
-    var body: some View {
-        Text("SHOW MORE")
-            .font(PB.mono(11, .medium))
-            .tracking(1.5)
-            .foregroundStyle(Color("TextPrimary"))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .overlay(Rectangle().strokeBorder(Color("TextPrimary"), lineWidth: 1.5))
-    }
-}
-
-// MARK: - Likes tab (3-col grid)
-
-struct LikesGridView: View {
-    let books: [BookWithLikedAt]
-    let isLoading: Bool
-    var onAppearItem: (BookWithLikedAt) async -> Void
-    var onTapBook: (String) -> Void
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
-
-    var body: some View {
-        if books.isEmpty && !isLoading {
-            EmptyTabState(icon: "heart", message: "No liked books yet")
-        } else {
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(books) { item in
-                    GridCoverCell(url: item.coverURL)
-                        .onTapGesture { onTapBook(item.id) }
-                        .onAppear { Task { await onAppearItem(item) } }
-                }
-                if isLoading {
-                    ForEach(0..<6, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color("Surface"))
-                            .aspectRatio(2/3, contentMode: .fit)
-                            .pbShimmer()
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-        }
-    }
-}
-
-// MARK: - Editorial signature footer
-
-struct EditorialSignatureView: View {
-    let profile: UserProfile
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Eyebrow(text: "This year")
-            Text(headline)
-                .font(PB.serif(16))
-                .foregroundStyle(Color("TextPrimary"))
-                .lineSpacing(2)
-            if !profile.favoriteGenres.isEmpty {
-                Text(profile.favoriteGenres.prefix(3).joined(separator: " · "))
-                    .font(PB.serifItalic(13))
-                    .foregroundStyle(Color("TextSecondary"))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(Color("Surface"))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .padding(.horizontal, 20)
-    }
-
-    private var headline: String {
-        let pages = profile.totalPagesRead
-        let pagesStr = pages >= 1000 ? String(format: "%.1fk", Double(pages)/1000) : "\(pages)"
-        return "\(profile.booksReadCount) books · \(pagesStr) pages · \(profile.thoughtsCount) thoughts."
+        NavigationLink(value: value) { Text("Show more") }
+            .buttonStyle(CWButtonStyle(kind: .line, size: .md, fullWidth: true))
     }
 }
 
@@ -453,27 +272,31 @@ struct EditorialSignatureView: View {
 
 struct GridCoverCell: View {
     let url: String?
+    /// For the typeset fallback when the image is missing.
+    var title = ""
+    var author: String? = nil
     var body: some View {
         GeometryReader { geo in
-            BookCoverView(url: url, width: geo.size.width, cornerRadius: 6)
+            BookCoverView(url: url, width: geo.size.width, cornerRadius: CW.coverRadius, title: title, author: author)
         }
         .aspectRatio(2/3, contentMode: .fit)
     }
 }
 
+/// An empty tab or grid: a quiet glyph and one line.
 struct EmptyTabState: View {
     let icon: String
     let message: String
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Color("TextSecondary").opacity(0.7))
-            Text(message)
-                .font(PB.serifItalic(14))
-                .foregroundStyle(Color("TextSecondary"))
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(Color.muted)
+                .accessibilityHidden(true)
+            Text(message).cw(.callout).foregroundStyle(Color.muted).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 56)
+        .padding(.top, 48)
+        .padding(.horizontal, CW.gutter)
     }
 }

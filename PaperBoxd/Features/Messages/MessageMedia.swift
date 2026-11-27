@@ -82,14 +82,14 @@ struct MediaAttachmentView: View {
             case AttachKind.photo:
                 AsyncImage(url: URL(string: att.str("url"))) { phase in
                     if let image = phase.image { image.resizable().scaledToFill() }
-                    else { BK.paper2 }
+                    else { Color.surface3 }
                 }
                 .onTapGesture(perform: onTap)
             case AttachKind.video:
                 ZStack {
                     AsyncImage(url: URL(string: att.str("poster_url"))) { phase in
                         if let image = phase.image { image.resizable().scaledToFill() }
-                        else { BK.ink }
+                        else { Color.ink }
                     }
                     Image(systemName: "play.fill")
                         .font(.system(size: 20, weight: .bold))
@@ -98,7 +98,7 @@ struct MediaAttachmentView: View {
                         .background(.black.opacity(0.45), in: Circle())
                     if let ms = att.int("duration_ms"), ms > 0 {
                         Text(durationLabel(ms))
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .font(.geistMono(11, .semibold, relativeTo: .caption2))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.black.opacity(0.5), in: Capsule())
@@ -113,8 +113,9 @@ struct MediaAttachmentView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .background(att.kind == AttachKind.sticker ? Color.clear : BK.paper2)
-        .clipShape(RoundedRectangle(cornerRadius: att.kind == AttachKind.sticker ? 0 : 18))
+        .background(att.kind == AttachKind.sticker ? Color.clear : Color.surface3)
+        // Photos keep their own aspect at radius 20 (AppInbox 04).
+        .clipShape(RoundedRectangle(cornerRadius: att.kind == AttachKind.sticker ? 0 : 20, style: .continuous))
         .accessibilityLabel(att.kind == AttachKind.sticker ? "Sticker" : att.kind.capitalized)
     }
 }
@@ -196,19 +197,16 @@ struct GifPickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                MonoChip(label: "GIFS", on: type == "gifs") { type = "gifs" }
-                MonoChip(label: "STICKERS", on: type == "stickers") { type = "stickers" }
+            HStack(spacing: 8) {
+                CWChip(title: "GIFs", isOn: type == "gifs") { type = "gifs" }
+                CWChip(title: "Stickers", isOn: type == "stickers") { type = "stickers" }
                 Spacer()
             }
-            TextField(type == "gifs" ? "Search GIFs" : "Search stickers", text: $query)
-                .font(.system(size: 15)).foregroundStyle(BK.ink)
-                .padding(12).background(BK.card)
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BK.ink.opacity(0.4), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+            .sensoryFeedback(.selection, trigger: type)
+            CWSearchField(placeholder: type == "gifs" ? "Search GIFs" : "Search stickers", text: $query)
             ScrollView {
                 if let error, items.isEmpty {
-                    Text(error).font(.system(size: 14)).foregroundStyle(BK.muted).padding(.top, 30)
+                    Text(error).cw(.callout).foregroundStyle(Color.muted).padding(.top, 30)
                 } else if loading && items.isEmpty {
                     PBSpinner().padding(.top, 40)
                 }
@@ -221,21 +219,21 @@ struct GifPickerSheet: View {
                                           contentMode: type == "gifs" ? .scaleAspectFill : .scaleAspectFit)
                                 .frame(height: 104)
                                 .frame(maxWidth: .infinity)
-                                .background(type == "gifs" ? BK.paper2 : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .background(type == "gifs" ? Color.surface2 : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            Text("POWERED BY GIPHY")
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced)).tracking(1.6).foregroundStyle(BK.muted)
+            Text("Powered by GIPHY")
+                .cw(.label).foregroundStyle(Color.muted)
                 .frame(maxWidth: .infinity)
         }
-        .padding(20)
-        .background(BK.paper.ignoresSafeArea())
-        .environment(\.colorScheme, .light)
+        .padding(CW.gutter)
+        .background(Color.surface)
         .presentationDetents([.medium, .large])
+        .presentationBackground(Color.surface)
         // Debounced: re-runs when the tab or the query changes.
         .task(id: "\(type)|\(query)") {
             if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
@@ -322,11 +320,8 @@ enum MediaPrep {
             throw PrepError.unreadable
         }
         let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-        session.outputURL = out
-        session.outputFileType = .mp4
         session.shouldOptimizeForNetworkUse = true
-        await session.export()
-        guard session.status == .completed else { throw session.error ?? PrepError.unreadable }
+        try await session.export(to: out, as: .mp4)
         return out
     }
 

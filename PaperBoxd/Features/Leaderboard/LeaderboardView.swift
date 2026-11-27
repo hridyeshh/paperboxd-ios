@@ -1,20 +1,16 @@
 import SwiftUI
 
+/// AppLeaderboard 01–04, "The Reading Order": your ink card first, six scope
+/// chips, a quiet podium for the top three, then rows with mono values. Your
+/// own row is surface-2, says how far the next reader is, and pins above the
+/// dock when it scrolls away.
 struct LeaderboardView: View {
     @StateObject private var vm: LeaderboardViewModel
     @State private var path = NavigationPath()
-
-    // Leaderboard is light-mode only (app window is globally forced dark and the
-    // asset colors are single-appearance dark). Fixed light values — same approach
-    // as home / search / book page. Mirrors "Leaderboard - Brutalist Mobile.html".
-    private let lbBg     = Color(red: 0.949, green: 0.929, blue: 0.882) // paper  #f2ede1
-    private let lbCard   = Color(red: 0.992, green: 0.984, blue: 0.965) // card   #fdfbf6
-    private let lbSoft   = Color(red: 0.914, green: 0.886, blue: 0.820) // soft   #e9e2d1
-    private let lbInk    = Color(red: 0.082, green: 0.082, blue: 0.075) // ink    #151513
-    private let lbMuted  = Color(red: 0.416, green: 0.392, blue: 0.337) // muted  #6a6456
-    private let lbFaint  = Color(red: 0.702, green: 0.671, blue: 0.600) // faint  #b3ab99
-    private let lbLine   = Color(red: 0.902, green: 0.874, blue: 0.816) // line   #e6dfd0
-    private let lbAccent = Color(red: 0.824, green: 0.231, blue: 0.149) // accent #d23b26
+    @State private var myRowVisible = true
+    @State private var showRanking = false
+    @Environment(\.selectTab) private var selectTab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(viewer: User) {
         _vm = StateObject(wrappedValue: LeaderboardViewModel(viewer: viewer))
@@ -26,74 +22,126 @@ struct LeaderboardView: View {
     }
     #endif
 
+    private var myID: String? { vm.myStats?.userID }
+    private var myIndex: Int? { vm.entries.firstIndex { $0.userID == myID } }
+    private var top3: [LeaderboardEntry] { vm.entries.count >= 3 ? Array(vm.entries.prefix(3)) : [] }
+    private var rows: [(rank: Int, entry: LeaderboardEntry)] {
+        let start = top3.isEmpty ? 0 : 3
+        return vm.entries.indices.dropFirst(start).map { (vm.tab.rank(vm.entries[$0]) ?? $0 + 1, vm.entries[$0]) }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
-            ZStack(alignment: .top) {
-                lbBg.ignoresSafeArea()
-
-                VStack(spacing: 0) {
-                    header
-                    tabBar
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Ranked by devotion")
+                        .cw(.label)
+                        .foregroundStyle(Color.muted)
+                        .padding(.horizontal, CW.gutter)
+                        .padding(.bottom, 12)
+                    scopes
+                    if vm.tab != .friends, let me = vm.myStats { meCard(me) }
                     content
                 }
-
+                .padding(.bottom, 24)
+            }
+            .refreshable { await vm.refresh() }
+            .minimizesDockOnScroll()
+            .safeAreaInset(edge: .bottom, spacing: 0) { pinnedRow }
+            .background(Color.paper)
+            .navigationTitle("The Reading Order")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
                 if vm.myStats != nil {
-                    yourRankBar
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 96)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showRanking = true } label: { Image(systemName: "info.circle") }
+                            .accessibilityLabel("How ranking works")
+                    }
                 }
             }
-            .navigationBarHidden(true)
+            .tint(Color.ink)
+            .sheet(isPresented: $showRanking) {
+                if let me = vm.myStats {
+                    ProfileLevelSheet(progress: ReaderProgress(entry: me))
+                        .presentationDetents([.large])
+                        .presentationBackground(Color.surface)
+                }
+            }
             .navigationDestination(for: LBUserDestination.self) { dest in
                 ProfileView(username: dest.username, viewer: vm.viewer)
             }
         }
-        .environment(\.colorScheme, .light)   // leaderboard is light-mode only
-        .preferredColorScheme(.light)
     }
 
-    // MARK: - Header
+    // MARK: - Scopes
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Eyebrow(text: "Ranked by devotion")
-            Text("The Reading Order")
-                .font(PB.serif(30, .bold))
-                .foregroundStyle(lbInk)
-                .lineLimit(2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 18)
-        .padding(.top, 12)
-        .padding(.bottom, 14)
-    }
-
-    // MARK: - Tab bar
-
-    private var tabBar: some View {
-        HStack(spacing: 6) {
-            ForEach(LeaderboardTab.allCases) { t in
-                let on = vm.tab == t
-                Button { vm.tab = t } label: {
-                    Text(t.label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(on ? lbInk : lbMuted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            Capsule().fill(on ? lbCard : Color.clear)
-                                .shadow(color: on ? .black.opacity(0.10) : .clear, radius: 3, y: 2)
-                        )
+    private var scopes: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(LeaderboardTab.allCases) { t in
+                    CWChip(title: t.label, isOn: vm.tab == t) { vm.tab = t }
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, CW.gutter)
         }
-        .padding(6)
-        .background(Capsule().fill(lbSoft))
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 16)
+        .padding(.bottom, 8)
+        .sensoryFeedback(.selection, trigger: vm.tab)
+    }
+
+    // MARK: - You
+
+    /// Ink card: rank in this scope, level name, XP to the next level, ring, streak.
+    private func meCard(_ me: LeaderboardEntry) -> some View {
+        let progress = ReaderProgress(entry: me)
+        return Button { path.append(LBUserDestination(username: me.username)) } label: {
+            HStack(spacing: 14) {
+                Text(vm.myRank.map { "#\($0.formatted())" } ?? "—")
+                    .font(.geistMono(30, .semibold, relativeTo: .title))
+                    .tracking(-1.2)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("You · \(me.levelName)").cw(.headline).lineLimit(1)
+                    Text("\(me.totalXP.formatted()) XP · \(progress.xpToNext.formatted()) to Level \(me.level + 1)")
+                        .font(.geistMono(13, relativeTo: .footnote))
+                        .monospacedDigit()
+                        .opacity(0.72)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+                ZStack {
+                    Circle().stroke(Color.onInk.opacity(0.22), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: progress.ringFill)
+                        .stroke(Color.onInk, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(me.level)").font(.geistMono(12, .semibold)).monospacedDigit()
+                }
+                .frame(width: 34, height: 34)
+                if me.currentStreak > 0 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flame.fill").font(.system(size: 13)).foregroundStyle(Color.ember)
+                        Text("\(me.currentStreak)").font(.geistMono(14, .semibold)).monospacedDigit()
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 30)
+                    .background(Color.onInk.opacity(0.14), in: Capsule())
+                }
+            }
+            .foregroundStyle(Color.onInk)
+            .padding(16)
+            .background(Color.ink, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("You, rank \(vm.myRank.map(String.init) ?? "unranked"), \(me.levelName), \(me.totalXP) XP, \(me.currentStreak) day streak")
+        .accessibilityAddTraits(.isButton)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
     }
 
     // MARK: - Content
@@ -101,322 +149,201 @@ struct LeaderboardView: View {
     @ViewBuilder
     private var content: some View {
         if vm.isLoading && vm.entries.isEmpty {
-            PBSpinner().frame(maxHeight: .infinity)
-        } else if let err = vm.errorMessage, vm.entries.isEmpty {
-            errorView(err)
+            skeleton
+        } else if vm.errorMessage != nil, vm.entries.isEmpty {
+            CalmState(.error(retry: { Task { await vm.loadEntries() } }))
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 8)
         } else if vm.entries.isEmpty {
-            emptyView
-        } else {
-            BrutalistRefreshable(onRefresh: { await vm.refresh() }) {
-                VStack(spacing: 18) {
-                    if top3.count == 3 {
-                        podium
-                    }
-                    rankedList
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 4)
-                .padding(.bottom, 180)
+            if vm.tab == .friends { noFriends } else {
+                CalmState(.empty(title: "No data yet", message: "Start reading to claim your spot.",
+                                 actionTitle: "Retry", action: { Task { await vm.loadEntries() } }))
             }
+        } else {
+            VStack(spacing: 0) {
+                if !top3.isEmpty { podium }
+                ForEach(rows, id: \.entry.id) { item in
+                    row(item.entry, rank: item.rank)
+                        .onScrollVisibilityChange(threshold: 0.2) { visible in
+                            if item.entry.userID == myID { myRowVisible = visible }
+                        }
+                }
+            }
+            // Reflow: rows slide to their new rank when the scope changes.
+            .animation(reduceMotion ? .easeOut(duration: 0.2) : .cwOut(CW.d3), value: vm.entries.map(\.id))
         }
-    }
-
-    private var top3: [LeaderboardEntry] { Array(vm.entries.prefix(3)) }
-    private var rest: [LeaderboardEntry] {
-        vm.entries.count > 3 ? Array(vm.entries.dropFirst(3)) : []
     }
 
     // MARK: - Podium
 
+    /// #2 · #1 · #3; #1 raised on surface-2. No medal colours.
     private var podium: some View {
-        // order: 2nd, 1st, 3rd
-        HStack(alignment: .bottom, spacing: 9) {
-            podiumCard(top3[1], rank: 2)
-            podiumCard(top3[0], rank: 1)
-            podiumCard(top3[2], rank: 3)
+        HStack(alignment: .bottom, spacing: 10) {
+            podiumCard(top3[1], place: 2)
+            podiumCard(top3[0], place: 1)
+            podiumCard(top3[2], place: 3)
         }
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
     }
 
-    private func podiumCard(_ entry: LeaderboardEntry, rank: Int) -> some View {
-        let isFirst = rank == 1
-        let shadowColor = isFirst ? lbAccent : lbInk
-        let shadowOffset: CGFloat = isFirst ? 6 : 5
-        return Button {
-            path.append(LBUserDestination(username: entry.username))
-        } label: {
-            VStack(spacing: 0) {
-                // hard square medal — ink (accent for #1)
-                Text("\(rank)")
-                    .font(.system(size: isFirst ? 14 : 12, weight: .heavy))
-                    .foregroundStyle(lbCard)
-                    .frame(width: isFirst ? 26 : 22, height: isFirst ? 26 : 22)
-                    .background(isFirst ? lbAccent : lbInk)
-                    .padding(.bottom, 10)
-
-                LBAvatar(username: entry.username, size: isFirst ? 50 : 40)
-
-                Text(entry.username.split(separator: " ").first.map(String.init) ?? entry.username)
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(lbInk)
+    private func podiumCard(_ e: LeaderboardEntry, place: Int) -> some View {
+        let first = place == 1
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return Button { path.append(LBUserDestination(username: e.username)) } label: {
+            VStack(spacing: 6) {
+                Text("#\(place)").font(.geistMono(12, .semibold)).foregroundStyle(Color.muted)
+                AvatarView(url: e.userID == myID ? vm.viewer.avatarURL : nil, size: 44, name: e.username)
+                Text(e.userID == myID ? "You" : e.username)
+                    .font(.geist(14, .semibold, relativeTo: .subheadline))
                     .lineLimit(1)
-                    .padding(.top, 8)
-
-                Text(formatValue(vm.tab.value(entry)))
-                    .font(PB.mono(15, .bold))
-                    .foregroundStyle(lbInk)
-                    .padding(.top, 3)
-
-                Text(vm.tab.unit.uppercased())
-                    .font(PB.mono(8))
-                    .tracking(0.8)
-                    .foregroundStyle(lbMuted)
-                    .padding(.top, 2)
+                    .minimumScaleFactor(0.8)
+                Text(short(vm.tab.value(e)) + (vm.tab == .streak ? "d" : ""))
+                    .font(.geistMono(15, .semibold, relativeTo: .subheadline))
+                    .monospacedDigit()
             }
+            .foregroundStyle(Color.ink)
             .frame(maxWidth: .infinity)
-            .padding(.top, isFirst ? 18 : 12)
-            .padding(.bottom, 11)
+            .padding(.top, first ? 22 : 14)
+            .padding(.bottom, 12)
             .padding(.horizontal, 8)
-            .background(lbCard)
-            .overlay(Rectangle().strokeBorder(lbInk, lineWidth: 1.5))
-            .background(alignment: .topLeading) {
-                Rectangle().fill(shadowColor).offset(x: shadowOffset, y: shadowOffset)
-            }
-            .padding(.trailing, shadowOffset).padding(.bottom, shadowOffset)
+            .background(first ? Color.surface2 : Color.surface, in: shape)
+            .overlay { if !first { shape.strokeBorder(Color.line, lineWidth: 1) } }
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Number \(place), \(e.username), \(vm.tab.value(e)) \(vm.tab.unit)")
+        .accessibilityAddTraits(.isButton)
     }
 
-    // MARK: - Ranked list
+    // MARK: - Rows
 
-    private var rankedList: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(rest.enumerated()), id: \.element.id) { idx, entry in
-                let isMe = entry.userID == vm.myStats?.userID
-                let nextIsMe = idx + 1 < rest.count && rest[idx + 1].userID == vm.myStats?.userID
-                rankRow(entry, rank: idx + 4)
-                // hairline between plain rows; skip around the bordered "me" card
-                if entry.id != rest.last?.id && !isMe && !nextIsMe {
-                    Rectangle().fill(lbLine).frame(height: 1)
-                        .padding(.leading, 59)
-                }
-            }
-        }
-    }
-
-    private func rankRow(_ entry: LeaderboardEntry, rank: Int) -> some View {
-        let isMe = entry.userID == vm.myStats?.userID
-        return Button {
-            path.append(LBUserDestination(username: entry.username))
-        } label: {
-            HStack(spacing: 11) {
+    private func row(_ e: LeaderboardEntry, rank: Int) -> some View {
+        let me = e.userID == myID
+        return Button { path.append(LBUserDestination(username: e.username)) } label: {
+            HStack(spacing: 12) {
                 Text("\(rank)")
-                    .font(PB.mono(14, .semibold))
-                    .foregroundStyle(lbMuted)
-                    .frame(width: 26)
-
-                LBAvatar(username: entry.username, size: 38)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(entry.username)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(lbInk)
-                            .lineLimit(1)
-                        if isMe {
-                            Text("YOU")
-                                .font(PB.mono(8, .semibold))
-                                .tracking(0.6)
-                                .foregroundStyle(lbCard)
-                                .padding(.horizontal, 5).padding(.vertical, 2)
-                                .background(lbAccent)
-                        }
-                    }
-                    HStack(spacing: 5) {
-                        Text(entry.levelName)
-                            .font(.system(size: 11))
-                            .foregroundStyle(lbMuted)
-                        Text("·").foregroundStyle(lbMuted.opacity(0.5))
-                        HStack(spacing: 2) {
-                            Image(systemName: "flame.fill").font(.system(size: 9))
-                            Text("\(entry.currentStreak)d").font(PB.mono(11, .semibold))
-                        }
-                        .foregroundStyle(PB.terracotta)
-                    }
+                    .font(.geistMono(14, .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(width: 34, alignment: .leading)
+                // Your own face on surface-2 needs the hairline to stay a circle.
+                AvatarView(url: me ? vm.viewer.avatarURL : nil, size: 36, ringColor: me ? .line2 : .clear,
+                           ringWidth: me ? 1 : 0, name: e.username)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(me ? "You" : e.username)
+                        .font(.geist(15, .semibold, relativeTo: .subheadline))
+                        .lineLimit(1)
+                    Text(me ? [e.levelName, gapLine].compactMap { $0 }.joined(separator: " · ") : e.levelName)
+                        .cw(.caption)
+                        .fontWeight(.regular)
+                        .foregroundStyle(Color.muted)
+                        .lineLimit(1)
                 }
-
-                Spacer(minLength: 4)
-
-                (
-                    Text(formatValue(vm.tab.value(entry)))
-                        .font(PB.mono(14, .semibold)).foregroundStyle(lbInk)
-                    + Text(vm.tab == .global ? " xp" : "")
-                        .font(PB.mono(9)).foregroundStyle(lbMuted)
-                )
-            }
-            .padding(.horizontal, isMe ? 12 : 14)
-            .padding(.vertical, 11)
-            .background(isMe ? lbCard : Color.clear)
-            .overlay {
-                if isMe {
-                    Rectangle().strokeBorder(lbInk, lineWidth: 1.5)
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(short(vm.tab.value(e)))
+                        .font(.geistMono(15, .semibold, relativeTo: .subheadline))
+                        .monospacedDigit()
+                    Text(vm.tab.unit)
+                        .font(.geistMono(11, .medium, relativeTo: .caption2))
+                        .foregroundStyle(Color.muted)
                 }
             }
-            // brutalist offset shadow only on the "you" row
-            .background(alignment: .topLeading) {
-                if isMe {
-                    Rectangle().fill(lbInk).offset(x: 4, y: 4)
-                }
-            }
-            .padding(isMe ? 6 : 0)
+            .foregroundStyle(Color.ink)
+            .padding(.horizontal, CW.gutter)
+            .padding(.vertical, 6)
+            .frame(minHeight: 60)
+            .background(me ? Color.surface2 : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(rank), \(me ? "You" : e.username), \(e.levelName), \(vm.tab.value(e)) \(vm.tab.unit)")
+        .accessibilityAddTraits(.isButton)
     }
 
-    // MARK: - Your rank bar
+    /// "860 XP behind Rhea": the gap to the reader one place up.
+    private var gapLine: String? {
+        guard let i = myIndex, i > 0 else { return nil }
+        let gap = vm.tab.value(vm.entries[i - 1]) - vm.tab.value(vm.entries[i])
+        guard gap > 0 else { return nil }
+        let unit = vm.tab == .streak ? (gap == 1 ? "day" : "days") : vm.tab.unit
+        return "\(gap.formatted()) \(unit) behind \(vm.entries[i - 1].username)"
+    }
 
-    @ViewBuilder
-    private var yourRankBar: some View {
-        if let me = vm.myStats {
-            Button {
-                path.append(LBUserDestination(username: me.username))
-            } label: {
-                HStack(spacing: 12) {
-                    VStack(spacing: 1) {
-                        Text("RANK")
-                            .font(.system(size: 8.5, weight: .semibold)).tracking(1)
-                            .foregroundStyle(lbBg.opacity(0.6))
-                        Text(vm.myRank.map { "\($0)" } ?? "—")
-                            .font(PB.serif(24, .bold))
-                            .foregroundStyle(lbBg)
-                    }
-                    .frame(minWidth: 38)
-
-                    Rectangle().fill(lbBg.opacity(0.18)).frame(width: 1, height: 32)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(me.username)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(lbBg)
-                            .lineLimit(1)
-                        Text("\(me.levelName) · \(formatValue(me.totalXP)) XP")
-                            .font(.system(size: 11))
-                            .foregroundStyle(lbBg.opacity(0.62))
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "bolt.fill").font(.system(size: 11))
-                        Text("Profile").font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(lbBg)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(lbBg.opacity(0.14), in: Capsule())
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(lbInk)
-                .overlay(Rectangle().strokeBorder(lbInk, lineWidth: 1.5))
-                // hard offset accent shadow — brutalist signature
-                .background(alignment: .topLeading) {
-                    Rectangle().fill(lbAccent).offset(x: 5, y: 5)
-                }
-                .padding(.trailing, 5).padding(.bottom, 5)
-            }
-            .buttonStyle(.plain)
+    /// Your row, pinned above the dock while the list has it scrolled away.
+    @ViewBuilder private var pinnedRow: some View {
+        if !myRowVisible, let i = myIndex, i >= top3.count {
+            row(vm.entries[i], rank: vm.tab.rank(vm.entries[i]) ?? i + 1)
+                .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
     // MARK: - States
 
-    private var emptyView: some View {
+    private var skeleton: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<6, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    Capsule().fill(Color.surface2).frame(width: 22, height: 12).frame(width: 34, alignment: .leading)
+                    Circle().fill(Color.surface2).frame(width: 36, height: 36)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Capsule().fill(Color.surface2).frame(width: 130, height: 13)
+                        Capsule().fill(Color.surface2).frame(width: 90, height: 10)
+                    }
+                    Spacer()
+                    Capsule().fill(Color.surface2).frame(width: 44, height: 13)
+                }
+                .pbShimmer()
+                .padding(.horizontal, CW.gutter)
+                .frame(minHeight: 60)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading")
+    }
+
+    /// AppLeaderboard 04: invite, not shame.
+    private var noFriends: some View {
         VStack(spacing: 10) {
-            Image(systemName: "trophy")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(lbMuted.opacity(0.5))
-            Text(vm.tab == .friends ? "No friends on the board yet" : "No data yet")
-                .font(PB.serif(17)).foregroundStyle(lbInk)
-            Text(vm.tab == .friends ? "Follow some readers to see how you stack up." : "Start reading to claim your spot.")
-                .font(.system(size: 13)).foregroundStyle(lbMuted)
-                .multilineTextAlignment(.center).padding(.horizontal, 40)
+            HStack(spacing: -10) {
+                AvatarView(url: nil, size: 44, name: "?")
+                AvatarView(url: nil, size: 44, name: "?")
+                AvatarView(url: vm.viewer.avatarURL, size: 44, name: vm.viewer.username)
+            }
+            .accessibilityHidden(true)
+            Text("No friends on the board yet").cw(.title3).foregroundStyle(Color.ink)
+            Text("Follow some readers to see how you stack up.").cw(.callout).foregroundStyle(Color.muted)
+            HStack(spacing: 8) {
+                Button("Find readers") { selectTab(.search) }
+                    .buttonStyle(CWButtonStyle(kind: .ink, size: .sm))
+                if let name = vm.viewer.username, !name.isEmpty, let url = URL(string: "https://paperboxd.in/u/\(name)") {
+                    ShareLink(item: url) { Label("Invite a friend", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
+                }
+            }
+            .padding(.top, 6)
         }
-        .frame(maxHeight: .infinity)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 48)
+        .padding(.horizontal, CW.gutter)
     }
 
-    private func errorView(_ msg: String) -> some View {
-        VStack(spacing: 14) {
-            Text(msg)
-                .font(PB.serifItalic(14)).foregroundStyle(lbMuted)
-                .multilineTextAlignment(.center).padding(.horizontal, 40)
-            Button("Retry") { Task { await vm.loadEntries() } }
-                .foregroundStyle(lbAccent)
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    private func formatValue(_ n: Int) -> String {
+    /// Grouped below 10K ("4,880"), shortened above ("61.2K").
+    private func short(_ n: Int) -> String {
         if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000) }
-        if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000) }
-        return "\(n)"
+        if n >= 10_000 { return String(format: "%.1fK", Double(n) / 1_000) }
+        return n.formatted()
     }
 }
-
-// MARK: - Navigation destination
 
 struct LBUserDestination: Hashable {
     let username: String
-}
-
-// MARK: - Medal colors
-
-private enum LBMedal {
-    static func color(_ rank: Int) -> Color {
-        switch rank {
-        case 1:  return Color(red: 0.83, green: 0.69, blue: 0.42) // gold
-        case 2:  return Color(red: 0.72, green: 0.70, blue: 0.68) // silver
-        default: return Color(red: 0.75, green: 0.52, blue: 0.38) // bronze
-        }
-    }
-}
-
-// MARK: - Initials avatar (gradient by username hash)
-
-struct LBAvatar: View {
-    let username: String
-    let size: CGFloat
-
-    private static let gradients: [[Color]] = [
-        [Color(red: 0.23, green: 0.48, blue: 0.84), Color(red: 0.10, green: 0.10, blue: 0.37)],
-        [Color(red: 0.72, green: 0.36, blue: 0.22), Color(red: 0.48, green: 0.22, blue: 0.13)],
-        [Color(red: 0.35, green: 0.50, blue: 0.31), Color(red: 0.18, green: 0.29, blue: 0.15)],
-        [Color(red: 0.66, green: 0.54, blue: 0.25), Color(red: 0.36, green: 0.29, blue: 0.10)],
-        [Color(red: 0.42, green: 0.30, blue: 0.60), Color(red: 0.23, green: 0.13, blue: 0.38)],
-        [Color(red: 0.16, green: 0.49, blue: 0.54), Color(red: 0.08, green: 0.23, blue: 0.26)],
-        [Color(red: 0.75, green: 0.22, blue: 0.17), Color(red: 0.48, green: 0.10, blue: 0.08)],
-        [Color(red: 0.09, green: 0.63, blue: 0.52), Color(red: 0.05, green: 0.35, blue: 0.29)],
-    ]
-
-    private var gradient: LinearGradient {
-        var hash = 0
-        for c in username.unicodeScalars { hash = (hash &* 31 &+ Int(c.value)) & 0x7fffffff }
-        let pair = Self.gradients[hash % Self.gradients.count]
-        return LinearGradient(colors: pair, startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-
-    private var initials: String {
-        String(username.prefix(2)).uppercased()
-    }
-
-    var body: some View {
-        ZStack {
-            gradient
-            Text(initials)
-                .font(.system(size: size * 0.34, weight: .bold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Color(red: 0.902, green: 0.874, blue: 0.816), lineWidth: 1))
-    }
 }

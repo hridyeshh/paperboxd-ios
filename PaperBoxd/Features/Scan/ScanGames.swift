@@ -2,20 +2,21 @@ import SpriteKit
 import UIKit
 
 /// Two more endless "while-you-wait" games for the Scan & Know analysis screen,
-/// alongside the Breakout scene. Both are light brutalist by default and report
+/// alongside the Breakout scene. Ink on the surface canvas; both report
 /// score/lives to the SwiftUI host via the shared `ScanGameHUDChanged` notification.
 /// Book covers / spines provide the only color.
 
-private let kScanSpines: [SKColor] = [
-    SKColor(red: 0.420, green: 0.165, blue: 0.227, alpha: 1),
-    SKColor(red: 0.227, green: 0.290, blue: 0.165, alpha: 1),
-    SKColor(red: 0.165, green: 0.290, blue: 0.416, alpha: 1),
-    SKColor(red: 0.353, green: 0.227, blue: 0.416, alpha: 1),
-    SKColor(red: 0.165, green: 0.416, blue: 0.353, alpha: 1),
-    SKColor(red: 0.478, green: 0.290, blue: 0.165, alpha: 1),
-    SKColor(red: 0.541, green: 0.416, blue: 0.165, alpha: 1),
-    SKColor(red: 0.227, green: 0.227, blue: 0.267, alpha: 1),
-]
+/// The cover palette: the only colour in the games.
+let kScanSpines: [SKColor] = CoverMath.fallbackHex.map {
+    SKColor(red: CGFloat($0 >> 16 & 0xFF) / 255, green: CGFloat($0 >> 8 & 0xFF) / 255,
+            blue: CGFloat($0 & 0xFF) / 255, alpha: 1)
+}
+
+/// A colour token resolved for the scene. SpriteKit doesn't resolve dynamic
+/// colours itself. `dark` stays false until the Phase 10 dark pass.
+func skToken(_ token: ColorResource, dark: Bool) -> SKColor {
+    UIColor(resource: token).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+}
 
 private func postScanHUD(score: Int, lives: Int, best: Int) {
     NotificationCenter.default.post(name: Notification.Name("ScanGameHUDChanged"),
@@ -28,9 +29,8 @@ private func postScanHUD(score: Int, lives: Int, best: Int) {
 final class ScanCatchScene: SKScene {
     var dark = false
 
-    private var ink: SKColor { dark ? .white : SKColor(red: 0.078, green: 0.078, blue: 0.078, alpha: 1) }
-    private var paper: SKColor { dark ? SKColor(red: 0.055, green: 0.055, blue: 0.059, alpha: 1)
-                                       : SKColor(red: 0.988, green: 0.984, blue: 0.969, alpha: 1) }
+    private var ink: SKColor { skToken(.ink, dark: dark) }
+    private var paper: SKColor { skToken(.surface, dark: dark) }
 
     private let shelfW: CGFloat = 92
     private let shelfH: CGFloat = 12
@@ -72,7 +72,7 @@ final class ScanCatchScene: SKScene {
 
         let shelfTop = shelf.position.y + shelfH / 2 + 8
         for i in books.indices.reversed() {
-            var b = books[i]
+            let b = books[i]
             b.node.position.y -= b.vy
             books[i] = b
             let cx = b.node.position.x
@@ -110,9 +110,8 @@ final class ScanCatchScene: SKScene {
 final class ScanStackScene: SKScene {
     var dark = false
 
-    private var ink: SKColor { dark ? .white : SKColor(red: 0.078, green: 0.078, blue: 0.078, alpha: 1) }
-    private var paper: SKColor { dark ? SKColor(red: 0.055, green: 0.055, blue: 0.059, alpha: 1)
-                                       : SKColor(red: 0.988, green: 0.984, blue: 0.969, alpha: 1) }
+    private var ink: SKColor { skToken(.ink, dark: dark) }
+    private var paper: SKColor { skToken(.surface, dark: dark) }
 
     private let blockH: CGFloat = 26
     private let baseW: CGFloat = 150

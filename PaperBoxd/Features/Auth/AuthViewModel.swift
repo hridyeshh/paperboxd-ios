@@ -266,22 +266,6 @@ enum PasswordStrength: Int {
     case fair = 1
     case strong = 2
 
-    var label: String {
-        switch self {
-        case .weak: return "Weak"
-        case .fair: return "Fair"
-        case .strong: return "Strong"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .weak: return Color("Error")
-        case .fair: return Color("Accent")
-        case .strong: return Color("Accent")
-        }
-    }
-
     static func from(_ password: String) -> PasswordStrength {
         let hasUpper = password.range(of: "[A-Z]", options: .regularExpression) != nil
         let hasLower = password.range(of: "[a-z]", options: .regularExpression) != nil

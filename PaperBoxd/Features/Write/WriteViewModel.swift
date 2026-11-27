@@ -5,6 +5,8 @@ import Foundation
 final class WriteViewModel: ObservableObject {
     @Published var content = ""
     @Published var selectedBook: Book?
+    /// The page you're on, when the book came from Reading now.
+    @Published var selectedPage: Int?
     @Published var rating: Int?
     @Published var readingDate = Date()
     @Published var isLoading = false
@@ -14,6 +16,8 @@ final class WriteViewModel: ObservableObject {
     @Published var bookSearchQuery = ""
     @Published var bookSearchResults: [Book] = []
     @Published var isSearchingBooks = false
+    @Published var readingNow: [ReadingNowItem] = []
+    private var loadedReadingNow = false
 
     let username: String
     private var searchTask: Task<Void, Never>?
@@ -29,6 +33,18 @@ final class WriteViewModel: ObservableObject {
     init(preselectedBook: Book? = nil, username: String) {
         self.username = username
         self.selectedBook = preselectedBook
+    }
+
+    /// The attach sheet's "Reading now" (GET /users/:u/reading), once.
+    func loadReadingNow() async {
+        guard !loadedReadingNow, !username.isEmpty else { return }
+        loadedReadingNow = true
+        let items: [ReadingNowItem]? = try? await APIClient.shared.request(
+            path: Endpoints.userReading(username: username),
+            method: .get,
+            requiresAuth: true
+        )
+        readingNow = items ?? []
     }
 
     func onSearchChange() {
@@ -86,6 +102,18 @@ final class WriteViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// One row of GET /users/:u/reading (types.CurrentlyReadingResponse).
+struct ReadingNowItem: Decodable, Identifiable {
+    let book: Book
+    let currentPage: Int?
+    var id: String { book.id }
+
+    enum CodingKeys: String, CodingKey {
+        case book
+        case currentPage = "current_page"
     }
 }
 

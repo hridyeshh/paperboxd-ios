@@ -6,7 +6,7 @@ import SwiftUI
 
 #Preview("Splash") {
     SplashView()
-        .environmentObject(AppStaty ye())
+        .environmentObject(AppState())
 }
 
 #Preview("Auth — Login") {
@@ -84,7 +84,7 @@ import SwiftUI
     .scaleEffect(0.42)
 }
 
-#Preview("Share card — Quote · Terra") {
+#Preview("Share card — Quote · Ink") {
     BookShareCardView(
         title: "Beloved",
         author: "Toni Morrison",
@@ -93,7 +93,7 @@ import SwiftUI
         rating: 5,
         note: "Read it twice. Will read it again. Then again.",
         statusLabel: "Favourite of 2026",
-        ground: .terra,
+        ground: .ink,
         layout: .quote,
         format: .story
     )
@@ -127,27 +127,25 @@ import SwiftUI
             isOwnProfile: true,
             isFollowLoading: false,
             streak: 12,
-            bannerCovers: [],
             onFollow: {},
             onEdit: {},
-            onSettings: {},
             onFollowers: {},
             onFollowing: {}
         )
     }
-    .background(Color("Backgroundha"))
+    .background(Color.paper)
 }
 
 #Preview("Currently reading card") {
     LastLoggedBookCard(book: PreviewData.lastLoggedBook)
         .padding()
-        .background(Color("Background"))
+        .background(Color.paper)
 }
 
 #Preview("Favourites row") {
     FavouriteFourView(books: PreviewData.favorites, title: "Four books I love.")
         .padding()
-        .background(Color("Background"))
+        .background(Color.paper)
 }
 #endif
 

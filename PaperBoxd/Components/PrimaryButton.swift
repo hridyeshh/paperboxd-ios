@@ -1,54 +1,73 @@
 import SwiftUI
 
-/// Accent-on-dark primary CTA used across auth + onboarding.
-struct PrimaryButton: View {
-    let title: String
-    let isLoading: Bool
-    let isEnabled: Bool
-    let action: () -> Void
-
-    init(_ title: String, isLoading: Bool = false, isEnabled: Bool = true, action: @escaping () -> Void) {
-        self.title = title
-        self.isLoading = isLoading
-        self.isEnabled = isEnabled
-        self.action = action
+/// The Cover Wall button: a pill, 16/600, pressed = 0.97 in d1, disabled = 40%,
+/// loading = ring with the label hidden (width kept). One ink button per screen.
+/// `icon: true` makes a circle of the size's height for an SF Symbol label;
+/// give it an `.accessibilityLabel`.
+struct CWButtonStyle: ButtonStyle {
+    enum Kind { case ink, line, soft, paper, destructive, plain }
+    enum Size {
+        case lg, md, sm
+        var height: CGFloat { switch self { case .lg: 50; case .md: 44; case .sm: 36 } }
+        var fontSize: CGFloat { switch self { case .lg: 16; case .md: 15; case .sm: 14 } }
+        var padding: CGFloat { switch self { case .lg: 22; case .md: 18; case .sm: 14 } }
     }
 
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                if isLoading {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(Color("Background"))
-                } else {
-                    Text(title)
-                        .font(.system(.body, design: .rounded, weight: .semibold))
-                        .foregroundStyle(Color("Background"))
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(Color("Accent"))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .opacity(isEnabled ? 1.0 : 0.4)
-        }
-        .disabled(!isEnabled || isLoading)
-        .animation(.easeInOut(duration: 0.18), value: isLoading)
-        .animation(.easeInOut(duration: 0.18), value: isEnabled)
+    var kind: Kind = .ink
+    var size: Size = .lg
+    var fullWidth = false
+    var loading = false
+    var icon = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        CWButtonBody(configuration: configuration, style: self)
     }
 }
 
-/// Secondary borderless button used for "Forgot password", toggle links etc.
-struct LinkButton: View {
-    let title: String
-    let action: () -> Void
+private struct CWButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let style: CWButtonStyle
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fg: Color {
+        switch style.kind {
+        case .ink: .onInk
+        case .destructive: .white
+        default: .ink
+        }
+    }
+
+    private var bg: Color {
+        switch style.kind {
+        case .ink: .ink
+        case .soft: .surface2
+        case .paper: .surface
+        case .destructive: .danger
+        case .line, .plain: .clear
+        }
+    }
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(.subheadline, design: .rounded, weight: .medium))
-                .foregroundStyle(Color("TextSecondary"))
-        }
+        configuration.label
+            .font(.geist(style.size.fontSize, .semibold))
+            .tracking(-0.01 * style.size.fontSize)
+            .multilineTextAlignment(.center)
+            .opacity(style.loading ? 0 : 1)
+            .overlay { if style.loading { PBSpinner(tint: fg) } }
+            .foregroundStyle(fg)
+            .padding(.horizontal, style.icon ? 0 : style.size.padding)
+            .frame(minWidth: style.icon ? style.size.height : nil,
+                   maxWidth: style.fullWidth ? .infinity : nil,
+                   minHeight: style.size.height)
+            .background {
+                // sh-1 only under the paper kind; text never casts a shadow.
+                if style.kind == .paper { Capsule().fill(bg).coverShadow() } else { Capsule().fill(bg) }
+            }
+            .overlay { if style.kind == .line { Capsule().strokeBorder(Color.line2, lineWidth: 1) } }
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(isEnabled ? 1 : 0.4)
+            .animation(.cwOut(CW.d1), value: configuration.isPressed)
     }
 }

@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// 04 — Breakdown · MINIMALIST resolution. Everything exhales: no boxes, no shadows
-/// — whitespace, hairline splits, a serif headline, a thin radar, and plain-English
-/// reasons built from books you finish vs abandon.
+/// 04 — Breakdown (AppScanResult 03–05). The calm end: surface, hairlines, the
+/// crowd's rating against yours, a thin ink radar that draws in, and plain
+/// reasons. One tap puts it on the TBR.
 struct BreakdownScreen: View {
     let result: ScanResult
     let onClose: () -> Void
 
     @EnvironmentObject private var appState: AppState
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum TBRState: Equatable { case idle, loading, added, failed }
     @State private var tbrState: TBRState = .idle
@@ -15,7 +16,7 @@ struct BreakdownScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 34) {
+            VStack(alignment: .leading, spacing: 30) {
                 header
                 compareRow
                 breaksDown
@@ -25,50 +26,55 @@ struct BreakdownScreen: View {
                     .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 26)
-            .padding(.top, 16)
+            .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .background(SK.bgSofter.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom) { bottomBar }
-        .overlay(alignment: .topTrailing) {
-            Button(action: onClose) {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(SK.sub)
-                    .frame(width: 34, height: 34)
+        .background(Color.surface.ignoresSafeArea())
+        .cwToast($toast)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.ink)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
-            .padding(.horizontal, 16).padding(.top, 6)
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .background(Color.surface)
         }
-        .overlay(alignment: .bottom) {
-            if let toast {
-                Text(toast)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(SK.bg)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(SK.ink).clipShape(Capsule())
-                    .padding(.bottom, 24)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task {
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
-                        withAnimation { self.toast = nil }
-                    }
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: toast)
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        .sensoryFeedback(.success, trigger: tbrState) { _, new in new == .added }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 18) {
-            ScanCover(result: result, width: 62)
+        // Stacks at accessibility sizes so the title never wraps by the letter.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                                                  : AnyLayout(HStackLayout(spacing: 18))
+        return layout {
+            BookCoverView(url: result.coverURL, width: 62, cornerRadius: 0,
+                          title: result.title, author: result.author)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                Text(result.title).font(PB.serif(21, .medium)).foregroundStyle(SK.ink).lineLimit(2)
-                Text(result.author).font(.system(size: 12.5)).foregroundStyle(SK.sub)
+                Text(result.title)
+                    .font(.geist(21, .semibold, relativeTo: .title2))
+                    .tracking(-0.42)
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(3)
+                Text(result.author).cw(.footnote).foregroundStyle(Color.muted)
             }
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text("\(result.matchScore)").font(PB.mono(34)).foregroundStyle(SK.ink)
-                MonoLabel(text: "match", size: 10.5, tracking: 1.0, color: SK.faint)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+            VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
+                Text("\(result.matchScore)").font(.geistMono(34, relativeTo: .largeTitle)).foregroundStyle(Color.ink)
+                Text("match").cw(.label).foregroundStyle(Color.muted)
             }
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -77,39 +83,43 @@ struct BreakdownScreen: View {
     private var compareRow: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                MonoLabel(text: "The internet", size: 11, tracking: 0.8, color: SK.faint)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("The internet").cw(.label).foregroundStyle(Color.muted)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(result.internetRating.map { String(format: "%.2f", $0) } ?? "—")
-                        .font(PB.mono(22)).foregroundStyle(SK.ink)
-                    Text("★ avg").font(.system(size: 12)).foregroundStyle(SK.sub)
+                        .font(.geistMono(22, relativeTo: .title2)).foregroundStyle(Color.ink)
+                    Text("★ avg").cw(.footnote).foregroundStyle(Color.ink2)
                 }
-                Text("\(result.ratingsCount ?? "—") ratings").font(.system(size: 11)).foregroundStyle(SK.faint)
+                Text("\(result.ratingsCount ?? "—") ratings").cw(.caption).foregroundStyle(Color.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 18)
+            .accessibilityElement(children: .combine)
 
-            Rectangle().fill(SK.border).frame(width: 1)
+            Rectangle().fill(Color.line).frame(width: 1)
 
             VStack(alignment: .leading, spacing: 8) {
-                MonoLabel(text: "For you", size: 11, tracking: 0.8, color: SK.faint)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("\(result.matchScore)").font(PB.mono(22)).foregroundStyle(SK.ink)
-                    Text("/100").font(.system(size: 12)).foregroundStyle(SK.sub)
+                Text("For you").cw(.label).foregroundStyle(Color.muted)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("\(result.matchScore)").font(.geistMono(22, relativeTo: .title2)).foregroundStyle(Color.ink)
+                    Text("/100").cw(.footnote).foregroundStyle(Color.ink2)
                 }
-                Text(result.verdict.lowercased()).font(.system(size: 11)).foregroundStyle(SK.faint).lineLimit(1)
+                Text(result.verdict.lowercased()).cw(.caption).foregroundStyle(Color.muted).lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 18).padding(.leading, 20)
+            .padding(.vertical, 18)
+            .padding(.leading, 20)
+            .accessibilityElement(children: .combine)
         }
-        .overlay(alignment: .top) { Rectangle().fill(SK.border).frame(height: 1) }
-        .overlay(alignment: .bottom) { Rectangle().fill(SK.border).frame(height: 1) }
+        .fixedSize(horizontal: false, vertical: true)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
     // MARK: - Radar
 
     private var breaksDown: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            MonoLabel(text: "How it breaks down", size: 11, tracking: 0.8, color: SK.faint)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("How it breaks down").cw(.label).foregroundStyle(Color.muted)
             RadarChart(dimensions: result.dimensions)
         }
     }
@@ -117,21 +127,24 @@ struct BreakdownScreen: View {
     // MARK: - Why for you
 
     private var whySection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            MonoLabel(text: "Why this score, for you", size: 11, tracking: 0.8, color: SK.faint)
-            VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Why this score, for you").cw(.label).foregroundStyle(Color.muted)
+            VStack(alignment: .leading, spacing: 14) {
                 ForEach(result.reasons.indices, id: \.self) { i in
                     let r = result.reasons[i]
-                    HStack(alignment: .top, spacing: 13) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Image(systemName: r.ok ? "checkmark" : "xmark")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(r.ok ? SK.ink : SK.faint)
+                            .foregroundStyle(r.ok ? Color.ink : Color.muted)
                             .frame(width: 16)
+                            .accessibilityLabel(r.ok ? "Fits" : "Doesn't fit")
                         Text(r.text)
-                            .font(.system(size: 13.5)).lineSpacing(2)
-                            .foregroundStyle(r.ok ? SK.ink : SK.sub)
+                            .font(.geist(14, relativeTo: .subheadline))
+                            .lineSpacing(3)
+                            .foregroundStyle(r.ok ? Color.ink : Color.ink2)
                         Spacer(minLength: 0)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -139,59 +152,46 @@ struct BreakdownScreen: View {
 
     private var sourcesCaption: some View {
         HStack(spacing: 8) {
-            Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 12)).foregroundStyle(SK.faint)
-            MonoLabel(text: "reddit · web reviews · your shelf of \(result.shelfCount) books", size: 9.5, tracking: 0.6, color: SK.faint)
+            Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 12)).accessibilityHidden(true)
+            Text("reddit · web reviews · your shelf of \(result.shelfCount) books").cw(.label)
         }
+        .foregroundStyle(Color.muted)
     }
 
-    /// Sticky action bar pinned to the bottom of the screen: Add to TBR (fills),
-    /// a cross button ("not for me" ghost dismiss), and share.
+    /// Pinned action bar: Add to TBR, "not for me" (closes, logs nothing), share.
     private var bottomBar: some View {
         HStack(spacing: 10) {
             Button {
                 Task { await addToTBR() }
             } label: {
-                HStack(spacing: 7) {
-                    switch tbrState {
-                    case .loading:
-                        ProgressView().tint(SK.bg)
-                    case .added:
-                        Image(systemName: "checkmark").font(.system(size: 15, weight: .bold))
-                        Text("Added to TBR").font(.system(size: 14, weight: .semibold))
-                    default:
-                        Image(systemName: "plus").font(.system(size: 15, weight: .bold))
-                        Text("Add to TBR").font(.system(size: 14, weight: .semibold))
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: tbrState == .added ? "checkmark" : "plus")
+                    Text(tbrState == .added ? "Added to TBR" : "Add to TBR")
                 }
-                .foregroundStyle(SK.bg)
-                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                .background(tbrState == .added ? SK.sub : SK.ink).clipShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(tbrState == .loading || tbrState == .added)
+            .buttonStyle(CWButtonStyle(kind: tbrState == .added ? .soft : .ink, fullWidth: true,
+                                       loading: tbrState == .loading))
+            // Not .disabled: the added state reads settled, not faded.
+            .allowsHitTesting(tbrState != .loading && tbrState != .added)
+            .accessibilityLabel(tbrState == .loading ? "Adding to TBR" : tbrState == .added ? "Added to TBR" : "Add to TBR")
 
-            // "Not for me" — ghost dismiss, no negative signal logged, no API call.
-            Button {
-                onClose()
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundStyle(SK.ink)
-                    .frame(width: 50, height: 48)
-                    .overlay(Capsule().strokeBorder(SK.border, lineWidth: 1))
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 16, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CWButtonStyle(kind: .line, icon: true))
+            .accessibilityLabel("Not for me")
 
             ShareLink(item: shareText) {
-                Image(systemName: "square.and.arrow.up").font(.system(size: 16)).foregroundStyle(SK.ink)
-                    .frame(width: 50, height: 48)
-                    .overlay(Capsule().strokeBorder(SK.border, lineWidth: 1))
+                Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .medium))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CWButtonStyle(kind: .line, icon: true))
+            .accessibilityLabel("Share")
         }
         .padding(.horizontal, 26)
         .padding(.top, 12)
-        .padding(.bottom, 8)
-        .background(SK.bgSofter)
-        .overlay(alignment: .top) { Rectangle().fill(SK.border).frame(height: 1) }
+        .padding(.bottom, 10)
+        .background(Color.surface)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
     /// Text shared from the breakdown — book, personal match, and app attribution.
@@ -227,10 +227,15 @@ struct BreakdownScreen: View {
     }
 }
 
-// MARK: - Radar chart (light brutalist palette)
+// MARK: - Radar chart
 
+/// Five axes, rings and spokes in line-2, the shape in ink at 8% with a 2 pt
+/// ink edge that draws in over 0.9 s (whole under reduced motion).
 struct RadarChart: View {
     let dimensions: [ScanResult.Dimension]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drawn: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -239,28 +244,51 @@ struct RadarChart: View {
             ZStack {
                 ForEach(1...4, id: \.self) { ring in
                     RadarPolygon(sides: dimensions.count, scale: CGFloat(ring) / 4)
-                        .stroke(SK.border, lineWidth: 1)
+                        .stroke(Color.line2, lineWidth: 1)
                 }
+                RadarSpokes(sides: dimensions.count).stroke(Color.line2, lineWidth: 1)
                 RadarDataPolygon(values: dimensions.map { $0.value })
-                    .fill(SK.ink.opacity(0.08))
+                    .fill(Color.ink.opacity(0.08 * drawn))
                 RadarDataPolygon(values: dimensions.map { $0.value })
-                    .stroke(SK.ink, lineWidth: 2)
+                    .trim(from: 0, to: drawn)
+                    .stroke(Color.ink, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
 
                 ForEach(dimensions.indices, id: \.self) { i in
                     let a = RadarChart.angle(i, dimensions.count)
                     Text(dimensions[i].name)
-                        .font(PB.mono(9.5))
-                        .foregroundStyle(SK.sub)
-                        .position(x: center.x + cos(a) * (radius + 24),
+                        .font(.geistMono(10, .medium, relativeTo: .caption2))
+                        .foregroundStyle(Color.muted)
+                        .fixedSize()
+                        .position(x: center.x + cos(a) * (radius + 26),
                                   y: center.y + sin(a) * (radius + 18))
                 }
             }
         }
         .frame(height: 240)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(dimensions.map { "\($0.name) \(Int(($0.value * 100).rounded()))" }.joined(separator: ", ") + ", out of 100")
+        .onAppear {
+            if reduceMotion { drawn = 1 } else { withAnimation(.cwOut(0.9).delay(0.2)) { drawn = 1 } }
+        }
     }
 
     static func angle(_ i: Int, _ n: Int) -> CGFloat {
         -.pi / 2 + 2 * .pi * CGFloat(i) / CGFloat(n)
+    }
+}
+
+private struct RadarSpokes: Shape {
+    let sides: Int
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2 * 0.7
+        var p = Path()
+        for i in 0..<sides {
+            let a = RadarChart.angle(i, sides)
+            p.move(to: center)
+            p.addLine(to: CGPoint(x: center.x + cos(a) * radius, y: center.y + sin(a) * radius))
+        }
+        return p
     }
 }
 

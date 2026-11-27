@@ -44,41 +44,102 @@ final class FollowListViewModel: ObservableObject {
     }
 }
 
+/// AppProfileSheets 02: one large sheet with both lists (segmented), search,
+/// and a row per reader. Tapping a row pushes that profile inside the sheet.
+struct FollowListsSheet: View {
+    let username: String
+    let followersCount: Int
+    let followingCount: Int
+    @State var mode: FollowListMode
+    let viewer: User
+
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var path = NavigationPath()
+    @State private var query = ""
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            VStack(spacing: 0) {
+                Picker("List", selection: $mode) {
+                    Text("Followers · \(followersCount.formatted())").tag(FollowListMode.followers)
+                    Text("Following · \(followingCount.formatted())").tag(FollowListMode.following)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 8)
+                // Both stay alive so switching doesn't refetch.
+                ZStack {
+                    FollowListView(username: username, mode: .followers, query: query) { path.append($0) }
+                        .opacity(mode == .followers ? 1 : 0)
+                        .allowsHitTesting(mode == .followers)
+                    FollowListView(username: username, mode: .following, query: query) { path.append($0) }
+                        .opacity(mode == .following ? 1 : 0)
+                        .allowsHitTesting(mode == .following)
+                }
+            }
+            .background(Color.surface)
+            .navigationTitle(username)
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .navigationDestination(for: String.self) { name in
+                ProfileView(username: name, viewer: viewer).environmentObject(appState)
+            }
+        }
+        .tint(Color.ink)
+        .sensoryFeedback(.selection, trigger: mode)
+        .presentationDetents([.large])
+        .presentationBackground(Color.surface)
+    }
+}
+
 struct FollowListView: View {
     @StateObject private var vm: FollowListViewModel
+    /// Filters the loaded page(s) by name or handle.
+    var query: String = ""
     let onTapUser: (String) -> Void
 
-    init(username: String, mode: FollowListMode, onTapUser: @escaping (String) -> Void) {
+    init(username: String, mode: FollowListMode, query: String = "", onTapUser: @escaping (String) -> Void) {
         _vm = StateObject(wrappedValue: FollowListViewModel(username: username, mode: mode))
+        self.query = query
         self.onTapUser = onTapUser
     }
 
+    private var shown: [UserProfile] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return vm.users }
+        return vm.users.filter { $0.username.lowercased().contains(q) || $0.name.lowercased().contains(q) }
+    }
+
     var body: some View {
-        ZStack {
-            Color("Background").ignoresSafeArea()
+        Group {
             if vm.isLoading && vm.users.isEmpty {
-                PBSpinner()
+                PBSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let err = vm.errorMessage, vm.users.isEmpty {
-                Text(err)
-                    .foregroundStyle(Color("TextSecondary"))
-                    .font(.system(size: 14))
+                CalmState(.error(message: err, retry: { Task { await vm.fetch() } }))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if shown.isEmpty {
+                EmptyTabState(icon: "person.2", message: query.isEmpty
+                              ? (vm.mode == .followers ? "No followers yet" : "Not following anyone yet")
+                              : "No one matches \u{201C}\(query)\u{201D}")
+                    .frame(maxHeight: .infinity, alignment: .top)
             } else {
-                List(vm.users) { user in
-                    UserRowView(user: user) { onTapUser(user.username) }
-                        .listRowBackground(Color("Background"))
-                        .listRowSeparatorTint(Color("Surface"))
-                        .onAppear {
-                            if user.id == vm.users.last?.id {
-                                Task { await vm.fetch() }
-                            }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(shown) { user in
+                            UserRowView(user: user) { onTapUser(user.username) }
+                                .onAppear {
+                                    if user.id == vm.users.last?.id { Task { await vm.fetch() } }
+                                }
                         }
+                    }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
-        .navigationTitle(vm.mode == .followers ? "Followers" : "Following")
-        .navigationBarTitleDisplayMode(.inline)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -88,22 +149,23 @@ struct UserRowView: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 12) {
-                AvatarView(url: user.avatarURL, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 14) {
+                AvatarView(url: user.avatarURL, size: 40, name: user.displayName)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(user.displayName)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color("TextPrimary"))
+                        .font(.geist(16, .semibold, relativeTo: .headline))
+                        .foregroundStyle(Color.ink)
+                        .lineLimit(1)
                     Text("@\(user.username)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color("TextSecondary"))
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color("TextSecondary"))
+                Spacer(minLength: 0)
             }
-            .padding(.vertical, 6)
+            .padding(.horizontal, CW.gutter)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

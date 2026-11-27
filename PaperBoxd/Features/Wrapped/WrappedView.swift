@@ -1,413 +1,169 @@
-import Combine
 import SwiftUI
 
-/// Monthly Wrapped — a fourteen-chapter story player. Port of the design
-/// prototype's Monthly Wrapped.html; the prototype previewed the story inside
-/// phone mockups, here the story *is* the screen.
+/// Monthly Wrapped ("Editions"): the month as a numbered paperback in
+/// `StoryPlayer`, the empty month, and a share image for any page or card.
 struct WrappedView: View {
     @StateObject private var viewModel: WrappedViewModel
+    @StateObject private var fusions = FusionsModel()
     @Environment(\.dismiss) private var dismiss
+    @State private var covers: [String: UIImage] = [:]
+    @State private var sharing: WrappedShare?
+    @State private var showFuse = false
+    private let start: Int
 
-    init(month: String? = nil) {
-        _viewModel = StateObject(wrappedValue: WrappedViewModel(month: month))
+    /// `preloaded` skips the fetch when the caller already has the month (the profile card).
+    init(month: String? = nil, preloaded: Wrapped? = nil, start: Int = 0) {
+        _viewModel = StateObject(wrappedValue: WrappedViewModel(month: month, preloaded: preloaded))
+        self.start = start
     }
 
     var body: some View {
-        ZStack {
-            PBW.ink.ignoresSafeArea()
-
-            if let wrapped = viewModel.wrapped, wrapped.hasData {
-                WrappedStoryPlayer(wrapped: wrapped, onClose: { dismiss() })
-            } else if viewModel.isLoading {
-                PBSpinner()
+        Group {
+            if let w = viewModel.wrapped, w.hasData {
+                let v = WrappedVolume(w: w, covers: covers)
+                let chapters = WrappedChapter.all(for: v)
+                StoryPlayer(count: chapters.count, label: v.label, name: "Wrapped", start: start,
+                            isPaused: sharing != nil || showFuse,
+                            ground: { chapters[$0].ground },
+                            holds: { chapters[$0].holds },
+                            shareable: { chapters[$0].shareable },
+                            onShare: { sharing = .page($0) },
+                            onClose: { dismiss() }) { i, nav in
+                    chapters[i].content(v, WrappedActions(next: nav.next, share: { sharing = $0 }, fuse: { showFuse = true }))
+                }
+                .environment(\.storyCovers, covers)
+                .task(id: w.month + w.year) { covers = await Self.preload(w) }
+                .sheet(item: $sharing) { WrappedShareSheet(item: $0, v: v, chapters: chapters, covers: covers) }
+                .sheet(isPresented: $showFuse) { FusionCreateSheet(model: fusions) }
+            } else if let w = viewModel.wrapped {
+                WrappedQuietScreen(label: "Paperboxd Monthly · \(w.month)",
+                                   title: "Nothing logged in \(w.month) yet.",
+                                   message: "Read a few pages and this volume writes itself.",
+                                   onClose: { dismiss() })
+            } else if let error = viewModel.errorMessage, !viewModel.isLoading {
+                WrappedQuietScreen(label: "Paperboxd Monthly", title: "Shelf jammed.", message: error,
+                                   onRetry: { Task { await viewModel.load() } }, onClose: { dismiss() })
             } else {
-                WrappedEmptyState(
-                    message: viewModel.errorMessage
-                        ?? "Nothing logged\(monthName). Read a few pages and your Wrapped writes itself.",
-                    onClose: { dismiss() }
-                )
+                ZStack {
+                    StoryGround.paper.bg.ignoresSafeArea()
+                    BookLoader(width: 52, caption: "Binding your month")
+                }
+                .environment(\.colorScheme, .light)
+                .statusBarHidden()
             }
         }
         .task { await viewModel.load() }
+    }
+
+    /// Every cover the story draws, fetched once so pages and share images both have them.
+    private static func preload(_ w: Wrapped) async -> [String: UIImage] {
+        let urls = Set(w.books.map(\.cover) + [w.topRated?.cover, w.abandoned?.cover].compactMap { $0 }).filter { !$0.isEmpty }
+        return await withTaskGroup(of: (String, UIImage?).self) { group in
+            for url in urls { group.addTask { (url, await ShareService.loadImage(url)) } }
+            var out: [String: UIImage] = [:]
+            for await (url, image) in group { if let image { out[url] = image } }
+            return out
+        }
+    }
+}
+
+// MARK: - Empty month / error
+
+/// One paper page in the app's words, three empty slots, Close only.
+private struct WrappedQuietScreen: View {
+    let label: String
+    let title: String
+    let message: String
+    var onRetry: (() -> Void)? = nil
+    let onClose: () -> Void
+
+    var body: some View {
+        let g = StoryGround.paper
+        ZStack {
+            g.bg.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Still being written").storyKicker()
+                Text(title).storyDisplay(40)
+                Text(message).storyLine(18)
+                HStack(alignment: .bottom, spacing: 4) {
+                    ForEach([118, 96, 132], id: \.self) { h in
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .strokeBorder(g.fg.opacity(0.3), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                            .frame(width: 26, height: CGFloat(h))
+                    }
+                }
+                .padding(.top, 10)
+                .accessibilityHidden(true)
+                if let onRetry {
+                    Button("Try again", action: onRetry)
+                        .buttonStyle(StoryButtonStyle(ground: g, fullWidth: false))
+                        .padding(.top, 10)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 76)
+            .padding(.bottom, 48)
+        }
+        .overlay(alignment: .top) { StoryHead(label: label, name: "Wrapped", onClose: onClose).padding(.top, 14) }
+        .overlay(alignment: .bottom) {
+            HStack { Spacer(); StoryMark() }.opacity(0.6).padding(.horizontal, 24).padding(.bottom, 14)
+        }
+        .foregroundStyle(g.fg)
+        .environment(\.colorScheme, .light)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .statusBarHidden()
     }
-
-    private var monthName: String {
-        guard let month = viewModel.wrapped?.month else { return " this month" }
-        return " in \(month)"
-    }
 }
 
-// MARK: - Player
+// MARK: - Share
 
-private struct WrappedStoryPlayer: View {
-    let wrapped: Wrapped
-    let onClose: () -> Void
-
-    @State private var index = 0
-    @State private var progress: Double = 0
-    @State private var isPaused = false
-    @State private var didHold = false
-    @State private var holdTask: Task<Void, Never>?
-    @State private var isFinished = false
-    @State private var showShare = false
-    /// Where the safe-area chrome starts, measured from layout — feeds the
-    /// chapters' top inset so their headers clear the rails and label row.
-    @State private var safeTop: CGFloat = 0
-
-    /// Seconds a chapter holds before it turns itself.
-    private let chapterDuration: Double = 6
-    private let tick: Double = 0.06
-
-    private var chapters: [WrappedChapter] { WrappedChapter.all(for: wrapped) }
-    private var chapter: WrappedChapter { chapters[min(index, chapters.count - 1)] }
-    private var foreground: Color { chapter.isLight ? PBW.ink : PBW.cream }
-
-    private let timer = Timer.publish(every: 0.06, on: .main, in: .common).autoconnect()
-
-    var body: some View {
-        GeometryReader { geo in
-            // Chapters are drawn on the 402pt design grid and scaled up or down
-            // to the device; the chrome around them stays at true size so tap
-            // targets and safe-area insets are not scaled with it.
-            let scale = geo.size.width / PBW.designWidth
-
-            chapter.content(wrapped)
-                // Chapters keep their design-grid 76pt top margin, measured
-                // from below the notch rather than the screen edge, so the
-                // rails + label row never overlap the chapter's own header.
-                .environment(\.wrappedTopInset, safeTop / scale)
-                .frame(width: PBW.designWidth, height: geo.size.height / scale)
-                .scaleEffect(scale, anchor: .topLeading)
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                .id(chapter.id)   // a new chapter re-runs its own typesetting
-                .clipped()
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in beginHold() }
-                        .onEnded { value in endHold(at: value.location.x, width: geo.size.width) }
-                )
-        }
-        .ignoresSafeArea()
-        // Chrome sits in the safe area by layout (same as the Fusion player).
-        // Reading the window's insets during body caused an AttributeGraph
-        // cycle there, and the rails ended up under the notch here.
-        .overlay {
-            chrome
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { safeTop = $0 }
-        }
-        .onReceive(timer) { _ in advanceProgress() }
-        .sheet(isPresented: $showShare) {
-            WrappedShareSheet(wrapped: wrapped, chapter: chapter)
-                .presentationDetents([.large])
-                .presentationBackground(PBW.inkDeep)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Next chapter") { go(1) }
-        .accessibilityAction(named: "Previous chapter") { go(-1) }
-        .accessibilityAction(named: isPaused ? "Resume" : "Pause") { isPaused.toggle() }
-        .accessibilityAction(named: "Close") { onClose() }
-    }
-
-    // MARK: Chrome
-
-    private var chrome: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 3) {
-                ForEach(Array(chapters.enumerated()), id: \.element.id) { i, _ in
-                    GeometryReader { bar in
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(foreground.opacity(0.26))
-                            Rectangle()
-                                .fill(foreground)
-                                .frame(width: bar.size.width * fill(for: i))
-                        }
-                    }
-                    .frame(height: 2.5)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-
-            HStack {
-                Text("\(wrapped.monthShort) \(wrapped.year) WRAPPED")
-                    .font(PBW.mono(9)).tracking(1.4)
-                Spacer()
-                Text("\(String(format: "%02d", index + 1))/\(chapters.count)")
-                    .font(PBW.mono(9)).tracking(1.4).opacity(0.7)
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.leading, 12)
-                }
-                .accessibilityLabel("Close Wrapped")
-            }
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 30)
-            .padding(.top, 16)
-
-            Spacer()
-
-            if isPaused && !showShare {
-                HStack(spacing: 5) {
-                    Rectangle().frame(width: 5, height: 26)
-                    Rectangle().frame(width: 5, height: 26)
-                }
-                .foregroundStyle(foreground.opacity(0.9))
-                Spacer()
-            }
-
-            Button {
-                showShare = true
-            } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "square.and.arrow.up").font(.system(size: 12, weight: .semibold))
-                    Text("SHARE THIS").font(PBW.mono(10)).tracking(1.4)
-                }
-                .foregroundStyle(foreground)
-                .padding(.horizontal, 20).padding(.vertical, 11)
-                .background(
-                    Capsule().fill(chapter.isLight ? PBW.ink.opacity(0.07) : PBW.cream.opacity(0.1))
-                )
-                .overlay(
-                    Capsule().stroke(chapter.isLight ? PBW.ink.opacity(0.4) : PBW.cream.opacity(0.34), lineWidth: 1)
-                )
-            }
-            .padding(.bottom, 22)
-        }
-    }
-
-    private func fill(for i: Int) -> Double {
-        if i < index { return 1 }
-        if i == index { return progress }
-        return 0
-    }
-
-    // MARK: Playback
-
-    private func advanceProgress() {
-        guard !isPaused, !showShare, !isFinished else { return }
-        progress += tick / chapterDuration
-        if progress >= 1 { go(1) }
-    }
-
-    private func go(_ direction: Int) {
-        let next = index + direction
-        if next < 0 {
-            progress = 0
-            return
-        }
-        if next >= chapters.count {
-            // The story holds on its last page rather than snapping back.
-            isFinished = true
-            progress = 1
-            return
-        }
-        index = next
-        progress = 0
-    }
-
-    private func beginHold() {
-        guard holdTask == nil else { return }
-        holdTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.22))
-            guard !Task.isCancelled else { return }
-            didHold = true
-            isPaused = true
-        }
-    }
-
-    private func endHold(at x: CGFloat, width: CGFloat) {
-        holdTask?.cancel()
-        holdTask = nil
-
-        if didHold {
-            didHold = false
-            isPaused = false
-            return
-        }
-        if isFinished {
-            isFinished = false
-            index = 0
-            progress = 0
-            return
-        }
-        go(x < width * 0.32 ? -1 : 1)
-    }
-}
-
-// MARK: - Share sheet
-
+/// "Share this page" and the two cards: a 9:16 image in the share chrome.
 private struct WrappedShareSheet: View {
-    let wrapped: Wrapped
-    /// The chapter on screen when "Share this" was tapped — that is what gets
-    /// exported. The card chapter exports the recap card itself.
-    let chapter: WrappedChapter
-    @Environment(\.dismiss) private var dismiss
-    @State private var toast: String?
-    @State private var rendered: UIImage?
-
-    /// 9:16 at 1080×1920 — the size every story surface wants.
-    private static let exportPixels: CGFloat = 1080
+    let item: WrappedShare
+    let v: WrappedVolume
+    let chapters: [WrappedChapter]
+    let covers: [String: UIImage]
+    @State private var ground: BookShareCardView.Ground = .ink
 
     var body: some View {
-        VStack(spacing: 18) {
-            Capsule()
-                .fill(PBW.cream.opacity(0.3))
-                .frame(width: 40, height: 3.5)
-                .padding(.top, 14)
-
-            Group {
-                if let rendered {
-                    Image(uiImage: rendered).resizable().scaledToFit()
-                } else {
-                    Rectangle().fill(PBW.ink)
-                }
-            }
-            .frame(width: 230, height: 230 * 16 / 9)
-            .shadow(color: .black.opacity(0.55), radius: 22, y: 18)
-
-            Text("9:16 STORY")
-                .font(PBW.mono(9)).tracking(1)
-                .foregroundStyle(PBW.cream)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .overlay(Rectangle().stroke(PBW.cream, lineWidth: 1))
-
-            // Two destinations the card was drawn for, not the system sheet:
-            // straight into an Instagram story, or into Photos to post anywhere.
-            if let image = rendered {
-                VStack(spacing: 10) {
-                    if ShareService.canShareToInstagramStories {
-                        shareButton("INSTAGRAM STORY", icon: { InstagramGlyph(size: 14, color: PBW.terra) }) {
-                            ShareService.shareToInstagramStories(image: image, sourceAppID: "com.paperboxd.PaperBoxd")
-                            dismiss()
-                        }
-                    }
-                    shareButton("SAVE IMAGE", icon: { Image(systemName: "arrow.down.to.line") }) {
-                        ShareService.saveToPhotos(image) { ok in
-                            toast = ok ? "Saved to Photos" : "Couldn’t save image"
-                        }
-                    }
-                }
-                .padding(.horizontal, 22)
-            } else {
-                Text("Could not draw the card.")
-                    .font(PBW.mono(10)).tracking(1)
-                    .foregroundStyle(PBW.muted)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PBW.inkDeep)
-        .task { rendered = await renderChapter() }
-        .overlay(alignment: .bottom) {
-            if let toast {
-                Text(toast.uppercased())
-                    .font(PBW.mono(10)).tracking(1.4)
-                    .foregroundStyle(PBW.ink)
-                    .padding(.horizontal, 15).padding(.vertical, 9)
-                    .background(PBW.cream)
-                    .padding(.bottom, 30)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: toast) {
-                        try? await Task.sleep(for: .seconds(2.2))
-                        withAnimation { self.toast = nil }
-                    }
-            }
+        ShareCardSheet(link: nil, title: title, showsGround: false, formats: [.story], ground: $ground) { _ in
+            let size = StoryShareFrame<EmptyView>.size
+            return ShareService.render(card.environment(\.storyCovers, covers), baseSize: size, scale: 1080 / size.width)
         }
     }
 
-    private func shareButton<I: View>(_ label: String, @ViewBuilder icon: () -> I, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                icon()
-                Text(label).font(PBW.mono(10)).tracking(1.4)
+    private var title: String {
+        switch item {
+        case .page: "Share this page"
+        case .readerCard: "Share your card"
+        case .backCover: "Share this card"
+        }
+    }
+
+    @ViewBuilder private var card: some View {
+        switch item {
+        case .page(let i):
+            let chapter = chapters[min(max(i, 0), chapters.count - 1)]
+            StoryShareFrame(label: v.label, handle: v.w.reader.handle, ground: chapter.ground) {
+                chapter.content(v, WrappedActions())
             }
-            .foregroundStyle(PBW.terra)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .overlay(Rectangle().stroke(PBW.terra, lineWidth: 1))
-            .contentShape(Rectangle())
+        case .readerCard:
+            StoryShareFrame(label: v.label, handle: v.w.reader.handle, ground: v.ink.deepGround) {
+                ReaderCardFront(v: v)
+                    .scaleEffect(1.1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        case .backCover(let style):
+            BackCoverCard(v: v, style: style, rounded: false)
+                .environment(\.storyStill, true)
+                .dynamicTypeSize(.large)
         }
-        .buttonStyle(.plain)
-    }
-
-    /// Rendered once per presentation. `wrappedStill` makes every primitive
-    /// draw its finished state — ImageRenderer never runs an animation, so
-    /// without it the export would be blank. Covers are fetched first for the
-    /// same reason: AsyncImage never resolves inside a renderer.
-    @MainActor
-    private func renderChapter() async -> UIImage? {
-        let covers = await preloadCovers()
-        let width: CGFloat = chapter.id == "card" ? 360 : PBW.designWidth
-        let content: AnyView = chapter.id == "card"
-            ? AnyView(WrappedRecapCard(w: wrapped, width: width))
-            : AnyView(chapter.content(wrapped).frame(width: width, height: width * 16 / 9))
-        let renderer = ImageRenderer(
-            content: content
-                .environment(\.wrappedStill, true)
-                .environment(\.wrappedCovers, covers)
-        )
-        renderer.scale = Self.exportPixels / width
-        return renderer.uiImage
-    }
-
-    /// URLSession's cache already holds whatever the chapter showed, so this is
-    /// usually instant; a miss just leaves that book on its drawn board.
-    private func preloadCovers() async -> [String: UIImage] {
-        var urls = wrapped.books.map(\.cover)
-        if let t = wrapped.topRated { urls.append(t.cover) }
-        if let a = wrapped.abandoned?.cover { urls.append(a) }
-        var out: [String: UIImage] = [:]
-        for raw in Set(urls) where !raw.isEmpty {
-            guard let url = URL(string: raw.replacingOccurrences(of: "http://", with: "https://")),
-                  let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data) else { continue }
-            out[raw] = image
-        }
-        return out
-    }
-}
-
-// MARK: - Empty / error state
-
-private struct WrappedEmptyState: View {
-    let message: String
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("PaperBoxd").font(PBW.script(34)).foregroundStyle(PBW.cream)
-            Text("MONTHLY WRAPPED").font(PBW.mono(10)).tracking(1.8).foregroundStyle(PBW.muted)
-            Text(message)
-                .font(PBW.displayItalic(21))
-                .foregroundStyle(PBW.cream)
-                .padding(.top, 8)
-            Button("Close", action: onClose)
-                .font(PBW.mono(10))
-                .tracking(1.4)
-                .foregroundStyle(PBW.terra)
-                .padding(.top, 10)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(30)
     }
 }
 
 #if DEBUG
-#Preview("Wrapped — player") {
-    WrappedStoryPlayer(wrapped: PreviewData.wrapped, onClose: {})
-}
-
-#Preview("Wrapped — empty month") {
-    ZStack {
-        PBW.ink.ignoresSafeArea()
-        WrappedEmptyState(
-            message: "Nothing logged in August. Read a few pages and your Wrapped writes itself.",
-            onClose: {}
-        )
-    }
+#Preview("Wrapped — chapters") {
+    WrappedView(preloaded: PreviewData.wrapped)
 }
 #endif

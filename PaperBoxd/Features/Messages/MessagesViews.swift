@@ -2,20 +2,19 @@ import Combine
 import PhotosUI
 import SwiftUI
 
-// Messages (DMs): inbox, chat, the Shared tab, and attachment cards.
+// Messages (DMs): inbox, chat, the Shared tab, and attachment cards (AppInbox).
 // Android twin: ui/screens/messages/*. No push yet — the chat polls every 4s
 // while open and the inbox every 15s.
 
-/// Where Messages is entered: the inbox (the dock's Messages tab) or straight
+/// Where Messages is entered: the inbox (the dock's Inbox tab) or straight
 /// into a chat (a profile's Message button). Each entry gets its own stack so
 /// detail pushes and the Fusion cover work the same from anywhere.
 struct MessagesStack: View {
-    enum Root { case inbox, chat(username: String) }
+    /// `draft` pre-fills the composer (Fusion's "Settle this in chat").
+    enum Root { case inbox, chat(username: String, draft: String = "") }
 
     let root: Root
     let viewer: User
-    /// As a dock tab the inbox is a root screen with nothing to close.
-    var inTab = false
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var path = NavigationPath()
@@ -26,14 +25,16 @@ struct MessagesStack: View {
             Group {
                 switch root {
                 case .inbox:
-                    InboxView(onClose: inTab ? nil : { dismiss() }, onOpenChat: { path.append(MessagesNav.chat(id: $0)) })
-                case .chat(let username):
-                    ChatView(conversationID: nil, username: username, onBack: { dismiss() }, onOpen: open,
+                    InboxView(onOpen: { path.append($0) })
+                case .chat(let username, let draft):
+                    ChatView(conversationID: nil, username: username, draft: draft, isRoot: true, onBack: { dismiss() }, onOpen: open,
                              onOpenFusionLink: { fusionRoute = .link(token: $0) })
                 }
             }
             .navigationDestination(for: MessagesNav.self) { nav in
                 switch nav {
+                case .requests:
+                    InboxView(box: "request", onOpen: { path.append($0) })
                 case .chat(let id):
                     ChatView(conversationID: id, username: nil, onBack: { path.removeLast() }, onOpen: open,
                              onOpenFusionLink: { fusionRoute = .link(token: $0) })
@@ -46,9 +47,8 @@ struct MessagesStack: View {
                 }
             }
         }
+        .tint(Color.ink)
         .fullScreenCover(item: $fusionRoute) { FusionRootView(route: $0, user: viewer) }
-        .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
     }
 
     private func open(_ att: MessageAttachment) {
@@ -65,6 +65,7 @@ struct MessagesStack: View {
 }
 
 enum MessagesNav: Hashable {
+    case requests
     case chat(id: String)
     case book(String)
     case profile(String)
@@ -75,25 +76,26 @@ enum MessagesNav: Hashable {
 
 @MainActor
 final class InboxModel: ObservableObject {
-    @Published var box = "accepted"
     @Published var conversations: [ConversationSummary] = []
+    /// Waiting requests, for the one row on top of the inbox.
+    @Published var requests: [ConversationSummary] = []
     @Published var loading = true
     @Published var error: String?
+    @Published var toast: String?
     @Published var badge = InboxBadge()
 
-    func select(_ b: String) async {
-        guard b != box else { return }
-        box = b
-        conversations = []
-        loading = true
-        await load()
-    }
-
-    func load() async {
-        let b = box
+    /// "accepted" also loads requests for the row; "request" is the list behind it.
+    func load(box: String) async {
         do {
-            let list = try await MessageService.conversations(box: b)
-            if box == b { conversations = list.conversations; error = nil }
+            if box == "request" {
+                conversations = try await MessageService.conversations(box: "request").conversations
+            } else {
+                async let chats = MessageService.conversations(box: "accepted")
+                async let waiting = MessageService.conversations(box: "request")
+                conversations = try await chats.conversations
+                requests = (try? await waiting)?.conversations ?? []
+            }
+            error = nil
         } catch {
             self.error = error.localizedDescription
         }
@@ -104,66 +106,207 @@ final class InboxModel: ObservableObject {
     func refreshBadge() async {
         if let b = try? await MessageService.badge() { badge = b }
     }
+
+    func toggleMute(_ c: ConversationSummary, box: String) async {
+        do {
+            try await MessageService.setMuted(c.id, !c.muted)
+            toast = c.muted ? "Unmuted" : "Muted"
+            await load(box: box)
+        } catch { toast = error.localizedDescription }
+    }
+
+    func delete(_ c: ConversationSummary) async {
+        do {
+            try await MessageService.clear(c.id)
+            conversations.removeAll { $0.id == c.id }
+            await refreshBadge()
+        } catch { toast = error.localizedDescription }
+    }
 }
 
+/// AppInbox 01 / 06: requests as one row on top, then conversations with an
+/// ink dot for unread; swipe for Mute / Delete. The privacy line closes the list.
 struct InboxView: View {
-    let onClose: (() -> Void)?
-    let onOpenChat: (String) -> Void
+    /// "accepted" (Messages) or "request" (the list behind the Requests row).
+    var box = "accepted"
+    let onOpen: (MessagesNav) -> Void
     @StateObject private var model = InboxModel()
+    @State private var deleting: ConversationSummary?
+
+    private var isRequests: Bool { box == "request" }
+    private var isEmpty: Bool { model.conversations.isEmpty && model.requests.isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if let onClose {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(BK.ink)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Text("Messages").font(.system(size: 26, weight: .semibold, design: .serif)).foregroundStyle(BK.ink)
-                    .frame(minHeight: 44)
-                Spacer()
-            }
-            .padding(.horizontal, onClose == nil ? 20 : 12)
-            .padding(.top, 8)
-
-            HStack(spacing: 10) {
-                MonoChip(label: "CHATS", on: model.box == "accepted") { Task { await model.select("accepted") } }
-                MonoChip(label: model.badge.requests > 0 ? "REQUESTS · \(model.badge.requests)" : "REQUESTS",
-                         on: model.box == "request") { Task { await model.select("request") } }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
-
-            if model.loading && model.conversations.isEmpty {
-                PBSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.conversations.isEmpty {
-                CenterNote(text: model.error ?? (model.box == "request" ? "No message requests." :
-                    "No messages yet. Send a book to someone from its Share button, or tap Message on a reader's profile."))
+        Group {
+            if model.loading && isEmpty {
+                skeleton
+            } else if isEmpty {
+                ScrollView { empty }
+                    .refreshable { await model.load(box: box) }
+                    .minimizesDockOnScroll()
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(model.conversations.enumerated()), id: \.element.id) { i, c in
-                            Button { onOpenChat(c.id) } label: { ConversationRow(c: c) }.buttonStyle(.plain)
-                            if i < model.conversations.count - 1 {
-                                Rectangle().fill(BK.ink.opacity(0.08)).frame(height: 1).padding(.leading, 86)
-                            }
-                        }
-                    }
-                    // Clear the dock when this is a tab.
-                    .padding(.bottom, onClose == nil ? 120 : 40)
-                }
+                list
             }
         }
-        .background(BK.paper.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color.paper)
+        .navigationTitle(isRequests ? "Requests" : "Messages")
+        .navigationBarTitleDisplayMode(isRequests ? .inline : .large)
+        .cwToast($model.toast)
+        .alert("Delete this chat?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete", role: .destructive) { if let c = deleting { Task { await model.delete(c) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("It's removed for you only. If they message again, the chat comes back from that message.") }
+        .sensoryFeedback(.warning, trigger: deleting != nil) { _, shown in shown }
         .task {
             while !Task.isCancelled {
-                await model.load()
+                await model.load(box: box)
                 try? await Task.sleep(for: .seconds(15))
             }
         }
+    }
+
+    private var list: some View {
+        List {
+            if model.error != nil {
+                CalmState(.error(retry: { Task { await model.load(box: box) } }))
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.vertical, 8)
+                    .inboxRow()
+            }
+            if !isRequests && !model.requests.isEmpty { requestsRow.inboxRow() }
+            ForEach(model.conversations) { c in
+                Button { onOpen(.chat(id: c.id)) } label: { ConversationRow(c: c) }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button { deleting = c } label: { Label("Delete", systemImage: "trash") }
+                            .tint(Color.danger)
+                        Button { Task { await model.toggleMute(c, box: box) } } label: {
+                            Label(c.muted ? "Unmute" : "Mute", systemImage: c.muted ? "bell" : "bell.slash")
+                        }
+                        .tint(Color.ink2)
+                    }
+                    .inboxRow()
+            }
+            if !isRequests {
+                MessagesPrivacyNote()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 24)
+                    .padding(.bottom, 16)
+                    .inboxRow()
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .refreshable { await model.load(box: box) }
+        .minimizesDockOnScroll()
+    }
+
+    /// "Rhea and 1 more want to message you", over the first two faces.
+    private var requestsRow: some View {
+        let first = model.requests[0].them.displayName.components(separatedBy: " ").first ?? ""
+        let more = model.requests.count - 1
+        return Button { onOpen(.requests) } label: {
+            HStack(spacing: 14) {
+                HStack(spacing: -12) {
+                    ForEach(model.requests.prefix(2)) { r in
+                        AvatarView(url: r.them.avatarURL, size: 36, ringColor: .surface2, ringWidth: 2, name: r.them.displayName)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Requests").cw(.headline).foregroundStyle(Color.ink)
+                    Text(more == 0 ? "\(first) wants to message you" : "\(first) and \(more) more want to message you")
+                        .cw(.footnote)
+                        .foregroundStyle(Color.muted)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                CountBadge(count: model.requests.count)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.muted)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .background(Color.surface2, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var empty: some View {
+        if model.error != nil {
+            CalmState(.error(retry: { Task { await model.load(box: box) } }))
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 24)
+        } else {
+            VStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: CW.coverRadius, style: .continuous)
+                    .strokeBorder(Color.line2, lineWidth: 1.5)
+                    .frame(width: 64, height: 96)
+                    .overlay(Image(DockTab.inbox.icon).resizable().frame(width: 24, height: 24).foregroundStyle(Color.muted))
+                    .accessibilityHidden(true)
+                if isRequests {
+                    Text("No message requests.").cw(.title3).foregroundStyle(Color.ink)
+                } else {
+                    Text("No messages yet").cw(.title3).foregroundStyle(Color.ink)
+                    Text("Send a book to someone from its Share button, or tap Message on a reader's profile.")
+                        .cw(.callout)
+                        .foregroundStyle(Color.muted)
+                    MessagesPrivacyNote().padding(.top, 18)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 80)
+        }
+    }
+
+    private var skeleton: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<6, id: \.self) { _ in
+                HStack(spacing: 14) {
+                    Circle().fill(Color.surface2).frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().fill(Color.surface2).frame(width: 110, height: 14)
+                        Capsule().fill(Color.surface2).frame(width: 200, height: 11)
+                    }
+                    Spacer()
+                }
+                .pbShimmer()
+                .padding(.horizontal, CW.gutter)
+                .frame(minHeight: 72)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading messages")
+    }
+}
+
+private extension View {
+    /// A full-bleed List row on paper: no insets, no separator.
+    func inboxRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.paper)
+    }
+}
+
+/// The web inbox's privacy line (MESSAGES.md): in the empty state and at the
+/// end of the list.
+struct MessagesPrivacyNote: View {
+    var body: some View {
+        Text("Messages are stored on Paperboxd's servers and aren't end-to-end encrypted. They're deleted with your account. [Privacy policy](https://paperboxd.in/privacy)")
+            .font(.geist(12.5, relativeTo: .caption))
+            .foregroundStyle(Color.muted)
+            .tint(Color.ink)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 300)
     }
 }
 
@@ -172,36 +315,35 @@ private struct ConversationRow: View {
     var body: some View {
         let unread = c.unreadCount > 0
         HStack(spacing: 14) {
-            AvatarView(url: c.them.avatarURL, size: 52)
-                .overlay(Circle().strokeBorder(BK.ink, lineWidth: unread ? 2 : 0))
+            AvatarView(url: c.them.avatarURL, size: 44, name: c.them.displayName)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(c.them.displayName).font(.system(size: 15, weight: unread ? .bold : .semibold)).foregroundStyle(BK.ink).lineLimit(1)
-                    if c.muted { Image(systemName: "bell.slash").font(.system(size: 11)).foregroundStyle(BK.muted) }
-                }
+                Text(c.them.displayName)
+                    .font(.geist(16, .semibold, relativeTo: .body))
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(1)
                 Text((c.lastMessage.fromMe ? "You: " : "") + c.lastMessage.text)
-                    .font(.system(size: 13, weight: unread ? .semibold : .regular))
-                    .foregroundStyle(unread ? BK.ink : BK.muted)
+                    .font(.geist(14, unread ? .medium : .regular, relativeTo: .subheadline))
+                    .foregroundStyle(unread ? Color.ink : Color.muted)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 7) {
-                Text(shortAgo(c.lastMessage.createdAt)).font(.system(size: 11, design: .monospaced)).foregroundStyle(unread ? BK.ink : BK.muted)
+            VStack(alignment: .trailing, spacing: 6) {
+                Text(shortAgo(c.lastMessage.createdAt))
+                    .font(.geistMono(12, .medium, relativeTo: .caption))
+                    .foregroundStyle(Color.muted)
                 if unread {
-                    Text(c.unreadCount > 9 ? "9+" : "\(c.unreadCount)")
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(BK.paper)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(BK.ink, in: Capsule())
-                } else {
-                    Color.clear.frame(width: 18, height: 18)
+                    Circle().fill(Color.ink).frame(width: 8, height: 8)
+                } else if c.muted {
+                    Text("muted").font(.geistMono(11, .medium, relativeTo: .caption2)).tracking(0.66).foregroundStyle(Color.muted)
                 }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(unread ? BK.paper2.opacity(0.5) : .clear)
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 8)
+        .frame(minHeight: 72)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(unread ? "\(c.unreadCount) unread" : (c.muted ? "Muted" : ""))
     }
 }
 
@@ -228,12 +370,15 @@ final class ChatModel: ObservableObject {
     @Published var sharedKind: String?
     @Published var gone = false
     @Published var toast: String?
+    /// Bumped on every send that lands; drives the light haptic.
+    @Published var sentCount = 0
     // One client id per draft, so a retried send after a timeout is not doubled.
     private var clientID = UUID().uuidString
 
-    init(conversationID: String?, username: String?) {
+    init(conversationID: String?, username: String?, draft: String = "") {
         self.conversationID = conversationID
         self.them = MessagePerson(username: username ?? "")
+        self.draft = draft
     }
 
     func start() async {
@@ -341,6 +486,7 @@ final class ChatModel: ObservableObject {
             conversationID = msg.conversationID
             if !messages.contains(where: { $0.id == msg.id }) { messages.append(msg) }
             myState = "accepted" // replying to a request accepts it
+            sentCount += 1
             return true
         } catch {
             sendError = error.localizedDescription
@@ -438,6 +584,8 @@ final class ChatModel: ObservableObject {
 }
 
 struct ChatView: View {
+    /// Opened straight into (a profile's Message), so it draws its own back.
+    let isRoot: Bool
     let onBack: () -> Void
     let onOpen: (MessageAttachment) -> Void
     let onOpenFusionLink: (String) -> Void
@@ -460,12 +608,13 @@ struct ChatView: View {
         var id: String { contentType + contentID }
     }
 
-    init(conversationID: String?, username: String?, onBack: @escaping () -> Void,
+    init(conversationID: String?, username: String?, draft: String = "", isRoot: Bool = false, onBack: @escaping () -> Void,
          onOpen: @escaping (MessageAttachment) -> Void, onOpenFusionLink: @escaping (String) -> Void = { _ in }) {
+        self.isRoot = isRoot
         self.onBack = onBack
         self.onOpen = onOpen
         self.onOpenFusionLink = onOpenFusionLink
-        _model = StateObject(wrappedValue: ChatModel(conversationID: conversationID, username: username))
+        _model = StateObject(wrappedValue: ChatModel(conversationID: conversationID, username: username, draft: draft))
     }
 
     private var firstName: String {
@@ -475,19 +624,35 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            if model.myState == "request" { requestBanner }
+            if model.conversationID != nil {
+                Picker("View", selection: $model.showShared) {
+                    Text("Chat").tag(false)
+                    Text("Shared").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, CW.gutter)
+                .padding(.vertical, 8)
+            }
             if model.showShared {
                 SharedPane(model: model, onOpen: onOpen, onView: { viewing = $0 })
             } else {
                 thread
-                composer
+                // AppInbox 02: a request is read-only until accepted.
+                if model.myState == "request" { requestBox } else { composer }
             }
         }
-        .background(BK.paper.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .background(Color.paper)
+        .navigationTitle(model.them.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isRoot)
+        .toolbar { toolbar }
         .toolbar(.hidden, for: .tabBar)
         .hidesBottomDock()
+        .onChange(of: model.showShared) { _, on in if on { Task { await model.loadShared(model.sharedKind) } } }
+        .sensoryFeedback(.impact(weight: .light), trigger: model.sentCount)
+        .sensoryFeedback(.warning, trigger: confirmBlock) { _, on in on }
+        .sensoryFeedback(.warning, trigger: confirmClear) { _, on in on }
+        .sensoryFeedback(.warning, trigger: unsendTarget != nil) { _, on in on }
         .task {
             await model.start()
             while !Task.isCancelled {
@@ -548,104 +713,82 @@ struct ChatView: View {
 
     // MARK: Header
 
-    private var header: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(BK.ink)
-                        .frame(width: 44, height: 44)
+    /// Native bar: back, the reader (taps to their profile) and the options menu.
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if isRoot {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: onBack) { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Back")
+            }
+        }
+        ToolbarItem(placement: .principal) {
+            Button {
+                if !model.them.username.isEmpty {
+                    onOpen(MessageAttachment(kind: AttachKind.profile, refID: model.them.userID,
+                                             snapshot: .object(["username": .string(model.them.username)])))
                 }
-                .buttonStyle(.plain)
-                Button {
-                    if !model.them.username.isEmpty {
-                        onOpen(MessageAttachment(kind: AttachKind.profile, refID: model.them.userID,
-                                                 snapshot: .object(["username": .string(model.them.username)])))
-                    }
-                } label: {
-                    HStack(spacing: 11) {
-                        AvatarView(url: model.them.avatarURL, size: 40)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(model.them.displayName)
-                                .font(.system(size: 18, weight: .semibold, design: .serif))
-                                .foregroundStyle(BK.ink).lineLimit(1)
-                            if !model.them.username.isEmpty {
-                                Text("@\(model.them.username)" + (model.muted ? "  ·  muted" : ""))
-                                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(BK.muted).lineLimit(1)
-                            }
+            } label: {
+                HStack(spacing: 10) {
+                    AvatarView(url: model.them.avatarURL, size: 32, name: model.them.displayName)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(model.them.displayName)
+                            .font(.geist(16, .semibold, relativeTo: .headline))
+                            .foregroundStyle(Color.ink)
+                            .lineLimit(1)
+                        if !model.them.username.isEmpty {
+                            Text("@\(model.them.username)" + (model.muted ? " · muted" : ""))
+                                .font(.geist(12, relativeTo: .caption))
+                                .foregroundStyle(Color.muted)
+                                .lineLimit(1)
                         }
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                Spacer()
-                Menu {
-                    Button("Make a Fusion", systemImage: "circle.lefthalf.filled") { confirmFusion = true }
-                    if model.conversationID != nil {
-                        Button(model.muted ? "Unmute" : "Mute", systemImage: model.muted ? "bell" : "bell.slash") {
-                            Task { await model.toggleMute() }
-                        }
-                        Button("Delete chat", systemImage: "trash") { confirmClear = true }
-                    }
-                    Button("Report", systemImage: "flag") {
-                        reportTarget = ReportTarget(contentType: "user", contentID: model.them.username, title: "Report @\(model.them.username)")
-                    }
-                    Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }
-                } label: {
-                    Image(systemName: "ellipsis").rotationEffect(.degrees(90))
-                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(BK.ink)
-                        .frame(width: 44, height: 44)
-                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 4)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
-
-            if model.conversationID != nil {
-                HStack(spacing: 0) {
-                    segment("Chat", on: !model.showShared) { model.showShared = false }
-                    segment("Shared", on: model.showShared) {
-                        model.showShared = true
-                        Task { await model.loadShared(model.sharedKind) }
-                    }
-                }
-            }
-            Rectangle().fill(BK.ink.opacity(0.12)).frame(height: 1)
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens their profile")
         }
-        .background(BK.card)
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Make a Fusion", systemImage: "circle.lefthalf.filled") { confirmFusion = true }
+                if model.conversationID != nil {
+                    Button(model.muted ? "Unmute" : "Mute", systemImage: model.muted ? "bell" : "bell.slash") {
+                        Task { await model.toggleMute() }
+                    }
+                    Button("Delete chat", systemImage: "trash") { confirmClear = true }
+                }
+                Button("Report", systemImage: "flag") {
+                    reportTarget = ReportTarget(contentType: "user", contentID: model.them.username, title: "Report @\(model.them.username)")
+                }
+                Button("Block", systemImage: "hand.raised", role: .destructive) { confirmBlock = true }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("Chat options")
+        }
     }
 
-    private func segment(_ label: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Text(label.uppercased())
-                    .font(.system(size: 11, weight: on ? .bold : .medium, design: .monospaced))
-                    .tracking(1.6)
-                    .foregroundStyle(on ? BK.ink : BK.muted)
-                Rectangle().fill(on ? BK.ink : .clear).frame(width: 44, height: 2)
-            }
-            .padding(.top, 8)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var requestBanner: some View {
+    /// AppInbox 02: in place of the composer until the request is answered.
+    private var requestBox: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MsgEyebrow(text: "MESSAGE REQUEST")
             Text("@\(model.them.username) wants to message you. They won't see that you've read this until you accept.")
-                .font(.system(size: 14)).foregroundStyle(BK.ink)
+                .font(.geist(14, relativeTo: .subheadline))
+                .lineSpacing(3)
+                .foregroundStyle(Color.ink)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                PillChip(label: "ACCEPT", on: true) { Task { await model.accept() } }
-                PillChip(label: "DELETE", on: false) { confirmClear = true }
-                PillChip(label: "BLOCK", on: false) { confirmBlock = true }
+                Button("Accept") { Task { await model.accept() } }
+                    .buttonStyle(CWButtonStyle(kind: .ink, size: .sm, fullWidth: true))
+                Button("Block") { confirmBlock = true }
+                    .buttonStyle(CWButtonStyle(kind: .line, size: .sm, fullWidth: true))
+                Button { confirmClear = true } label: { Text("Delete").foregroundStyle(Color.danger) }
+                    .buttonStyle(CWButtonStyle(kind: .line, size: .sm, fullWidth: true))
             }
         }
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .brutalPlate(fill: BK.card, borderWidth: 1.5, offset: 3)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .background(Color.surface2, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 12)
     }
 
     // MARK: Thread
@@ -655,7 +798,9 @@ struct ChatView: View {
         if model.loading {
             PBSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let e = model.error, model.messages.isEmpty {
-            CenterNote(text: e)
+            CalmState(.error(message: e, retry: { Task { await model.start() } }))
+                .padding(CW.gutter)
+                .frame(maxHeight: .infinity)
         } else if model.messages.isEmpty {
             emptyChat
         } else {
@@ -666,7 +811,8 @@ struct ChatView: View {
                     LazyVStack(spacing: 0) {
                         if model.hasMore {
                             Button("Load earlier") { Task { await model.loadOlder() } }
-                                .font(.system(size: 13)).foregroundStyle(BK.muted).padding(.vertical, 6)
+                                .font(.geist(13, .medium, relativeTo: .footnote)).foregroundStyle(Color.muted)
+                                .frame(minHeight: 44)
                         }
                         ForEach(Array(msgs.enumerated()), id: \.element.id) { i, m in
                             let older = i > 0 ? msgs[i - 1] : nil
@@ -675,7 +821,9 @@ struct ChatView: View {
                             let joinsOlder = !newDay && older?.fromMe == m.fromMe && minutesApart(older!.createdAt, m.createdAt) < 5
                             let joinsNewer = newer.map { $0.fromMe == m.fromMe && sameDay(m.createdAt, $0.createdAt) && minutesApart(m.createdAt, $0.createdAt) < 5 } ?? false
                             VStack(spacing: 0) {
-                                if newDay { dayDivider(dayLabel(m.createdAt)) }
+                                if newDay {
+                                    dayDivider(i == 0 && model.myState == "request" ? "Message request" : dayLabel(m.createdAt))
+                                }
                                 MessageBubble(
                                     m: m,
                                     joinsOlder: joinsOlder,
@@ -693,8 +841,8 @@ struct ChatView: View {
                             .id(m.id)
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.vertical, 8)
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
@@ -705,52 +853,54 @@ struct ChatView: View {
         }
     }
 
+    /// Mono day label, centred, no rules.
     private func dayDivider(_ label: String) -> some View {
-        HStack(spacing: 12) {
-            Rectangle().fill(BK.ink.opacity(0.1)).frame(height: 1)
-            Text(label.uppercased()).font(.system(size: 9.5, design: .monospaced)).tracking(1.6).foregroundStyle(BK.muted)
-                .fixedSize()
-            Rectangle().fill(BK.ink.opacity(0.1)).frame(height: 1)
-        }
-        .padding(.top, 18)
-        .padding(.bottom, 10)
+        Text(label)
+            .cw(.label)
+            .foregroundStyle(Color.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
     }
 
     private var emptyChat: some View {
         VStack(spacing: 4) {
-            AvatarView(url: model.them.avatarURL, size: 84)
-            Text(model.them.displayName).font(.system(size: 22, weight: .semibold, design: .serif)).foregroundStyle(BK.ink)
+            AvatarView(url: model.them.avatarURL, size: 84, name: model.them.displayName)
+            Text(model.them.displayName).cw(.title2).foregroundStyle(Color.ink)
                 .padding(.top, 10)
             if !model.them.username.isEmpty {
-                Text("@\(model.them.username)").font(.system(size: 12, design: .monospaced)).foregroundStyle(BK.muted)
+                Text("@\(model.them.username)").cw(.footnote).foregroundStyle(Color.muted)
             }
-            Text("Say hi, or send them a book.").font(.system(size: 15, design: .serif).italic()).foregroundStyle(BK.muted)
+            Text("Say hi, or send them a book.").cw(.callout).foregroundStyle(Color.muted)
                 .padding(.top, 14)
         }
+        .multilineTextAlignment(.center)
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Composer
 
+    /// Attach · a 44 pt capsule · send (ink only once there's something to send).
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !model.pendingBooks.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(model.pendingBooks) { b in
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 BookCoverView(url: b.coverURL, width: 22, cornerRadius: 2)
-                                Text(b.title).font(.system(size: 12)).foregroundStyle(BK.ink).lineLimit(1).frame(maxWidth: 120)
+                                Text(b.title).font(.geist(13, .medium, relativeTo: .footnote)).foregroundStyle(Color.ink)
+                                    .lineLimit(1).frame(maxWidth: 120)
                                 Button { model.pendingBooks.removeAll { $0.id == b.id } } label: {
-                                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(BK.muted)
+                                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.muted)
+                                        .frame(width: 24, height: 24)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(b.title)")
                             }
-                            .padding(.horizontal, 7).padding(.vertical, 5)
-                            .background(BK.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BK.ink.opacity(0.15), lineWidth: 1))
+                            .padding(.leading, 6).padding(.vertical, 5)
+                            .background(Color.surface2, in: RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous))
                         }
                     }
                     .padding(.horizontal, 4)
@@ -765,44 +915,54 @@ struct ChatView: View {
                     .padding(.top, 6)
                 }
             }
-            if let e = model.sendError { Text(e).font(.system(size: 12)).foregroundStyle(BK.accent).padding(.leading, 8) }
+            if let e = model.sendError {
+                Text(e).cw(.footnote).foregroundStyle(Color.danger).padding(.leading, 8)
+            }
             let canSend = model.canSend
-            HStack(alignment: .bottom, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 8) {
                 Menu {
                     Button("Book", systemImage: "book") { pickBook = true }
                     Button("Photo or video", systemImage: "photo.on.rectangle") { pickMedia = true }
                     Button("GIF", systemImage: "square.stack") { gifType = "gifs" }
                     Button("Sticker", systemImage: "face.smiling") { gifType = "stickers" }
                 } label: {
-                    Image(systemName: "plus").font(.system(size: 18, weight: .semibold)).foregroundStyle(BK.ink)
-                        .frame(width: 40, height: 40)
+                    Image(systemName: "plus").font(.system(size: 20)).foregroundStyle(Color.ink)
+                        .frame(width: 40, height: 44)
                 }
                 .accessibilityLabel("Attach")
-                TextField("Message…", text: $model.draft, axis: .vertical)
+                TextField("Message…", text: $model.draft, prompt: fieldPrompt("Message…"), axis: .vertical)
                     .lineLimit(1...5)
-                    .font(.system(size: 15))
-                    .foregroundStyle(BK.ink)
-                    .padding(.vertical, 10)
+                    .font(.geist(16, relativeTo: .body))
+                    .foregroundStyle(Color.ink)
+                    .tint(Color.ink)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 44)
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.line2, lineWidth: 1))
                 Button { Task { await model.send() } } label: {
                     Group {
-                        if model.sending { ProgressView().tint(BK.paper) }
-                        else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(canSend ? BK.paper : BK.muted) }
+                        if model.sending { PBSpinner(tint: .onInk) }
+                        else {
+                            Image(DockTab.inbox.icon).resizable().frame(width: 20, height: 20)
+                                .foregroundStyle(canSend ? Color.onInk : Color.muted)
+                        }
                     }
                     .frame(width: 40, height: 40)
-                    .background(canSend ? BK.ink : BK.paper2)
-                    .clipShape(Circle())
+                    .background(canSend ? Color.ink : Color.surface2, in: Circle())
+                    .padding(.vertical, 2)
+                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
+                .accessibilityLabel("Send")
+                .animation(.cwOut(CW.d1), value: canSend)
             }
-            .padding(4)
-            .background(BK.card)
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(BK.ink.opacity(0.18), lineWidth: 1))
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(BK.paper)
+        .background(Color.paper)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
     /// A picked photo/video in the composer: spinner until its upload lands.
@@ -812,7 +972,7 @@ struct ChatView: View {
                 if let img = m.preview {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else {
-                    BK.paper2
+                    Color.surface2
                 }
                 if m.upload == nil {
                     Color.black.opacity(0.25)
@@ -822,10 +982,10 @@ struct ChatView: View {
                 }
             }
             .frame(width: 58, height: 58)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous))
             Button { model.pendingMedia.removeAll { $0.id == m.id } } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(BK.paper)
-                    .frame(width: 20, height: 20).background(BK.ink, in: Circle())
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.onInk)
+                    .frame(width: 20, height: 20).background(Color.ink, in: Circle())
             }
             .buttonStyle(.plain)
             .offset(x: 5, y: -5)
@@ -854,9 +1014,9 @@ private struct MessageBubble: View {
         VStack(alignment: m.fromMe ? .trailing : .leading, spacing: 4) {
             if m.unsent {
                 Text("Message unsent")
-                    .font(.system(size: 13, design: .serif).italic()).foregroundStyle(BK.muted)
+                    .font(.geist(13, relativeTo: .footnote)).foregroundStyle(Color.muted)
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(BK.ink.opacity(0.15), lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(Color.line2, lineWidth: 1))
             } else {
                 ForEach(Array(m.attachments.enumerated()), id: \.offset) { _, a in
                     if a.isMedia {
@@ -873,20 +1033,22 @@ private struct MessageBubble: View {
                         .buttonStyle(.plain)
                         .contextMenu { menu }
                 } else if !m.body.isEmpty {
+                    // Yours ink with paper text, theirs surface-2 with ink.
                     Text(m.body)
-                        .font(.system(size: 15))
-                        .foregroundStyle(m.fromMe ? BK.paper : BK.ink)
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(m.fromMe ? BK.ink : BK.card)
-                        .clipShape(shape)
-                        .overlay(shape.stroke(m.fromMe ? .clear : BK.ink.opacity(0.12), lineWidth: 1))
-                        .frame(maxWidth: 290, alignment: m.fromMe ? .trailing : .leading)
+                        .font(.geist(15, relativeTo: .body))
+                        .lineSpacing(3)
+                        .foregroundStyle(m.fromMe ? Color.onInk : Color.ink)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(m.fromMe ? Color.ink : Color.surface2, in: shape)
+                        .contentShape(.contextMenuPreview, shape)
+                        // ponytail: fixed cap ≈ 78% of a phone's width; iPad bubbles stay phone-sized.
+                        .frame(maxWidth: 280, alignment: m.fromMe ? .trailing : .leading)
                         .contextMenu { menu }
                 }
             }
             if !joinsNewer || seen {
                 Text([timeLabel(m.createdAt), seen ? "Seen" : nil].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 10.5)).foregroundStyle(BK.muted)
+                    .font(.geist(11, relativeTo: .caption2)).foregroundStyle(Color.muted)
                     .padding(.horizontal, 6)
             }
         }
@@ -907,19 +1069,13 @@ private struct MessageBubble: View {
     /// A Fusion link dropped into a chat, drawn as an invitation rather than a URL.
     private var fusionInvite: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("FUSION INVITE").font(.system(size: 9.5, design: .monospaced)).tracking(1.6).foregroundStyle(BK.accent)
-            Text("Two tastes. One discovery.").font(.system(size: 17, weight: .semibold, design: .serif)).foregroundStyle(BK.ink)
+            MsgEyebrow(text: "Fusion invite")
+            Text("Two tastes. One discovery.").font(.geist(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink)
             Text(m.fromMe ? "Waiting for them to fuse. The link works once." : "Tap to line up your shelves side by side.")
-                .font(.system(size: 12.5)).foregroundStyle(BK.muted)
-            if !m.fromMe {
-                Text("FUSE →").font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(1.4)
-                    .foregroundStyle(BK.paper).padding(.horizontal, 12).padding(.vertical, 7).background(BK.ink)
-                    .padding(.top, 4)
-            }
+                .cw(.footnote).foregroundStyle(Color.muted)
+            if !m.fromMe { OpenLine(text: "Fuse →").padding(.top, 4) }
         }
-        .padding(14)
-        .frame(width: 250, alignment: .leading)
-        .brutalPlate(fill: BK.card, borderWidth: 1.5, offset: 3)
+        .messageCard()
     }
 
     @ViewBuilder private var menu: some View {
@@ -936,10 +1092,10 @@ private struct MessageBubble: View {
 private struct KindTab: Hashable { let kind: String?; let label: String }
 
 private let kindTabs: [KindTab] = [
-    KindTab(kind: nil, label: "ALL"), KindTab(kind: AttachKind.book, label: "BOOKS"),
-    KindTab(kind: AttachKind.list, label: "LISTS"), KindTab(kind: AttachKind.thought, label: "THOUGHTS"),
-    KindTab(kind: AttachKind.profile, label: "READERS"), KindTab(kind: AttachKind.fusion, label: "FUSIONS"),
-    KindTab(kind: AttachKind.photo, label: "PHOTOS"), KindTab(kind: AttachKind.video, label: "VIDEOS")
+    KindTab(kind: nil, label: "All"), KindTab(kind: AttachKind.book, label: "Books"),
+    KindTab(kind: AttachKind.list, label: "Lists"), KindTab(kind: AttachKind.thought, label: "Thoughts"),
+    KindTab(kind: AttachKind.profile, label: "Readers"), KindTab(kind: AttachKind.fusion, label: "Fusions"),
+    KindTab(kind: AttachKind.photo, label: "Photos"), KindTab(kind: AttachKind.video, label: "Videos")
 ]
 
 private struct SharedPane: View {
@@ -955,18 +1111,22 @@ private struct SharedPane: View {
                         let kind = tab.kind, label = tab.label
                         let n = kind == nil ? model.shared?.counts.values.reduce(0, +) : kind.flatMap { model.shared?.counts[$0] }
                         if kind == nil || (n ?? 0) > 0 {
-                            MonoChip(label: (n ?? 0) > 0 ? "\(label) \(n!)" : label, on: model.sharedKind == kind) {
+                            CWChip(title: (n ?? 0) > 0 ? "\(label) \(n!)" : label, isOn: model.sharedKind == kind) {
                                 Task { await model.loadShared(kind) }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.horizontal, CW.gutter)
             }
+            .sensoryFeedback(.selection, trigger: model.sharedKind)
             if let shared = model.shared {
                 if shared.items.isEmpty {
-                    CenterNote(text: "Everything you two send each other collects here.")
+                    Text("Everything you two send each other collects here.")
+                        .cw(.callout).foregroundStyle(Color.muted)
+                        .multilineTextAlignment(.center)
+                        .padding(40)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
@@ -981,7 +1141,7 @@ private struct SharedPane: View {
                                 }
                             }
                         }
-                        .padding(16)
+                        .padding(CW.gutter)
                     }
                 }
             } else {
@@ -1007,104 +1167,120 @@ struct AttachmentCardView: View {
     private var bookCard: some View {
         let blurb = att.str("description")
         let meta = [
-            "BOOK",
+            "Book",
             att.int("year").map(String.init),
-            att.int("page_count").flatMap { $0 > 0 ? "\($0) PP" : nil },
+            att.int("page_count").flatMap { $0 > 0 ? "\($0) pp" : nil },
         ].compactMap { $0 }.joined(separator: " · ")
-        return VStack(alignment: .leading, spacing: 11) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
-                BookCoverView(url: att.str("cover_url"), width: 64, cornerRadius: 4)
-                    .shadow(color: BK.ink.opacity(0.22), radius: 0, x: 2, y: 2)
-                VStack(alignment: .leading, spacing: 4) {
+                BookCoverView(url: att.str("cover_url"), width: 56, cornerRadius: 3, title: att.str("title"))
+                VStack(alignment: .leading, spacing: 3) {
                     MsgEyebrow(text: meta)
                     Text(att.str("title"))
-                        .font(.system(size: 16, weight: .semibold, design: .serif)).foregroundStyle(BK.ink)
+                        .font(.geist(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                     let authors = att.strings("authors").joined(separator: ", ")
                     if !authors.isEmpty {
-                        Text("by \(authors)").font(.system(size: 12)).foregroundStyle(BK.muted).lineLimit(1)
+                        Text("by \(authors)").cw(.footnote).foregroundStyle(Color.muted).lineLimit(1)
                     }
                     if let rating = att.double("rating"), rating > 0 {
                         Text("★ \(String(format: "%.1f", rating))")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(BK.ink)
+                            .font(.geistMono(11, .semibold, relativeTo: .caption2)).foregroundStyle(Color.ink)
                             .padding(.top, 2)
                     }
                 }
             }
             if !blurb.isEmpty {
-                Rectangle().fill(BK.ink.opacity(0.12)).frame(height: 1)
                 Text(blurb)
-                    .font(.system(size: 13, design: .serif))
-                    .foregroundStyle(BK.ink.opacity(0.78))
-                    .lineSpacing(2)
-                    .lineLimit(4)
+                    .cw(.footnote)
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer()
-                Text("OPEN BOOK →").font(.system(size: 10, weight: .bold, design: .monospaced)).tracking(1.4).foregroundStyle(BK.ink)
-            }
+            OpenLine(text: "Open book →")
         }
-        .padding(13)
-        .frame(width: 272, alignment: .leading)
-        .brutalPlate(fill: BK.card, borderWidth: 1.5, offset: 3)
+        .messageCard()
     }
 
     private var objectCard: some View {
-        HStack(spacing: 12) {
-            switch att.kind {
-            case AttachKind.list:
-                ZStack(alignment: .leading) {
-                    ForEach(Array(att.strings("covers").prefix(3).enumerated()), id: \.offset) { i, url in
-                        BookCoverView(url: url, width: 36, cornerRadius: 3).offset(x: CGFloat(i) * 10)
+        let known = [AttachKind.list, AttachKind.thought, AttachKind.profile, AttachKind.fusion].contains(att.kind)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                switch att.kind {
+                case AttachKind.list:
+                    ZStack(alignment: .leading) {
+                        ForEach(Array(att.strings("covers").prefix(3).enumerated()), id: \.offset) { i, url in
+                            BookCoverView(url: url, width: 36, cornerRadius: 3).offset(x: CGFloat(i) * 10)
+                        }
                     }
-                }
-                .frame(width: 58, alignment: .leading)
-                let n = att.int("book_count") ?? 0
-                cardText("LIST · \(n) \(n == 1 ? "BOOK" : "BOOKS")", att.str("title"), "by @\(att.str("owner_username"))")
-            case AttachKind.thought:
-                if !att.str("book_cover_url").isEmpty {
-                    BookCoverView(url: att.str("book_cover_url"), width: 40, cornerRadius: 3)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    MsgEyebrow(text: "THOUGHT · @\(att.str("author_username"))")
-                    Text("“\(att.str("excerpt"))”").font(.system(size: 14, design: .serif).italic()).foregroundStyle(BK.ink).lineLimit(4)
-                    if !att.str("book_title").isEmpty {
-                        Text(att.str("book_title")).font(.system(size: 11)).foregroundStyle(BK.muted).lineLimit(1)
+                    .frame(width: 58, alignment: .leading)
+                    let n = att.int("book_count") ?? 0
+                    cardText("List · \(n) \(n == 1 ? "book" : "books")", att.str("title"), "by @\(att.str("owner_username"))")
+                case AttachKind.thought:
+                    if !att.str("book_cover_url").isEmpty {
+                        BookCoverView(url: att.str("book_cover_url"), width: 40, cornerRadius: 3, title: att.str("book_title"))
                     }
-                }
-            case AttachKind.profile:
-                AvatarView(url: att.str("avatar_url").isEmpty ? nil : att.str("avatar_url"), size: 44)
-                cardText("READER", att.str("name").isEmpty ? att.str("username") : att.str("name"), "@\(att.str("username"))")
-            case AttachKind.fusion:
-                let readers = att.readers
-                ZStack(alignment: .leading) {
-                    ForEach(Array(readers.prefix(2).enumerated()), id: \.offset) { i, r in
-                        AvatarView(url: r.avatarURL, size: 36).offset(x: CGFloat(i) * 22)
+                    VStack(alignment: .leading, spacing: 4) {
+                        MsgEyebrow(text: "Thought · @\(att.str("author_username"))")
+                        Text("“\(att.str("excerpt"))”").font(.geist(14, relativeTo: .subheadline)).foregroundStyle(Color.ink).lineLimit(4)
+                        if !att.str("book_title").isEmpty {
+                            Text(att.str("book_title")).cw(.caption).foregroundStyle(Color.muted).lineLimit(1)
+                        }
                     }
+                case AttachKind.profile:
+                    AvatarView(url: att.str("avatar_url").isEmpty ? nil : att.str("avatar_url"), size: 44,
+                               name: att.str("name").isEmpty ? att.str("username") : att.str("name"))
+                    cardText("Reader", att.str("name").isEmpty ? att.str("username") : att.str("name"), "@\(att.str("username"))")
+                case AttachKind.fusion:
+                    let readers = att.readers
+                    ZStack(alignment: .leading) {
+                        ForEach(Array(readers.prefix(2).enumerated()), id: \.offset) { i, r in
+                            AvatarView(url: r.avatarURL, size: 36, ringColor: .surface, ringWidth: 2, name: r.displayName)
+                                .offset(x: CGFloat(i) * 22)
+                        }
+                    }
+                    .frame(width: 60, alignment: .leading)
+                    let score = att.int("score")
+                    cardText("Fusion",
+                             readers.map { $0.displayName.components(separatedBy: " ").first ?? $0.displayName }.joined(separator: " + "),
+                             score.map { "\($0)% taste match" } ?? "Taste Fusion")
+                default:
+                    cardText("Paperboxd", "Unsupported card", "Update the app to see this")
                 }
-                .frame(width: 60, alignment: .leading)
-                let score = att.int("score")
-                cardText("FUSION",
-                         readers.map { $0.displayName.components(separatedBy: " ").first ?? $0.displayName }.joined(separator: " + "),
-                         score.map { "\($0)% taste match" } ?? "Taste Fusion")
-            default:
-                cardText("PAPERBOXD", "Unsupported card", "Update the app to see this")
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            if known { OpenLine(text: "Open →") }
         }
-        .padding(12)
-        .frame(width: 260, alignment: .leading)
-        .brutalPlate(fill: BK.card, borderWidth: 1.5, offset: 3)
+        .messageCard()
     }
 
     private func cardText(_ eyebrow: String, _ title: String, _ sub: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             MsgEyebrow(text: eyebrow)
-            Text(title).font(.system(size: 15, weight: .semibold, design: .serif)).foregroundStyle(BK.ink).lineLimit(2)
-            if !sub.isEmpty { Text(sub).font(.system(size: 12)).foregroundStyle(BK.muted).lineLimit(1) }
+            Text(title).font(.geist(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink).lineLimit(2)
+            if !sub.isEmpty { Text(sub).cw(.footnote).foregroundStyle(Color.muted).lineLimit(1) }
         }
+    }
+}
+
+private extension View {
+    /// AppInbox card: surface, hairline, radius 20, 250 wide.
+    func messageCard() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return padding(12)
+            .frame(width: 250, alignment: .leading)
+            .background(Color.surface, in: shape)
+            .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
+            .contentShape(.contextMenuPreview, shape)
+    }
+}
+
+/// "Open book →": mono 12/600 at +0.08em.
+private struct OpenLine: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.geistMono(12, .semibold, relativeTo: .caption)).tracking(0.96).foregroundStyle(Color.ink)
     }
 }
 
@@ -1171,98 +1347,151 @@ final class SendModel: ObservableObject {
     }
 }
 
-/// "Send on Paperboxd": pick up to five readers — recent chats first, or
-/// search — add an optional note, and the object lands in each DM as a card.
+/// "Send on Paperboxd" (AppInbox 05): pick up to five readers from a grid of
+/// recent chats or a search, add an optional line, and the object lands in
+/// each DM as a card.
 struct SendSheetView: View {
     let attachment: AttachmentRef
     var onSent: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = SendModel()
 
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 4)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("SEND ON PAPERBOXD").font(.system(size: 15, weight: .black, design: .monospaced)).tracking(2).foregroundStyle(BK.ink)
+                Text("Send on Paperboxd").cw(.title3).foregroundStyle(Color.ink)
                 Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(BK.ink)
-                }
-                .buttonStyle(.plain)
+                Button { dismiss() } label: { Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)) }
+                    .buttonStyle(CWButtonStyle(kind: .soft, size: .sm, icon: true))
+                    .accessibilityLabel("Close")
             }
-            field("Search readers", text: $model.query)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
+
+            CWSearchField(placeholder: "Search readers", text: $model.query)
                 .onChange(of: model.query) { _, q in model.search(q) }
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 12)
 
             let people = model.query.isEmpty ? model.recents : model.results
-            if model.query.isEmpty && !people.isEmpty { MsgEyebrow(text: "RECENT") }
+            if model.query.isEmpty && !people.isEmpty {
+                Text("Recent").cw(.label).foregroundStyle(Color.muted)
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.bottom, 10)
+            }
             ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(people, id: \.username) { p in
-                        let on = model.selected.contains { $0.username == p.username }
-                        Button { model.toggle(p) } label: {
-                            HStack(spacing: 12) {
-                                AvatarView(url: p.avatarURL, size: 40)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(p.displayName).font(.system(size: 15, weight: .semibold)).foregroundStyle(BK.ink).lineLimit(1)
-                                    Text("@\(p.username)").font(.system(size: 12)).foregroundStyle(BK.muted).lineLimit(1)
-                                }
-                                Spacer()
-                                ZStack {
-                                    Circle().fill(on ? BK.ink : BK.card)
-                                    Circle().strokeBorder(BK.ink, lineWidth: 1.5)
-                                    if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(BK.paper) }
-                                }
-                                .frame(width: 24, height: 24)
-                            }
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if people.isEmpty {
-                        Text(model.query.isEmpty ? "Search for a reader to send this to." : "No readers found.")
-                            .font(.system(size: 13)).foregroundStyle(BK.muted).padding(.vertical, 16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                LazyVGrid(columns: columns, spacing: 14) {
+                    ForEach(people, id: \.username) { p in pick(p) }
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.vertical, 4)
+                if people.isEmpty {
+                    Text(model.query.isEmpty ? "Search for a reader to send this to." : "No readers found.")
+                        .cw(.footnote).foregroundStyle(Color.muted)
+                        .padding(.vertical, 16)
+                        .padding(.horizontal, CW.gutter)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if !model.selected.isEmpty { field("Add a message (optional)", text: $model.note) }
-            if let e = model.error { Text(e).font(.system(size: 13)).foregroundStyle(BK.accent) }
+            .scrollDismissesKeyboard(.interactively)
+
+            if !model.selected.isEmpty {
+                TextField("Add a message (optional)", text: $model.note, prompt: fieldPrompt("Add a message (optional)"), axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.geist(16, relativeTo: .body))
+                    .foregroundStyle(Color.ink)
+                    .tint(Color.ink)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(minHeight: 52)
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: CW.innerRadius, style: .continuous).strokeBorder(Color.line2, lineWidth: 1))
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 14)
+            }
+            if let e = model.error {
+                Text(e).cw(.footnote).foregroundStyle(Color.danger)
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 8)
+            }
 
             let n = model.selected.count
             Button {
                 Task { if await model.send(attachment) { onSent(); dismiss() } }
             } label: {
-                Group {
-                    if model.sending { ProgressView().tint(BK.paper) }
-                    else {
-                        Text(n == 0 ? "Choose readers" : n == 1 ? "Send" : "Send separately to \(n)")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(n > 0 ? BK.paper : BK.muted)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .brutalPlate(fill: n > 0 ? BK.ink : BK.paper2, borderWidth: 2, offset: 3)
+                Text(n == 0 ? "Choose readers" : n == 1 ? "Send" : "Send separately to \(n)")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true, loading: model.sending))
             .disabled(n == 0 || model.sending)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 12)
+            Text("You can send to 5 readers at a time")
+                .cw(.footnote).foregroundStyle(Color.muted)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
         }
-        .padding(20)
-        .background(BK.paper.ignoresSafeArea())
-        .environment(\.colorScheme, .light)
+        .background(Color.surface)
         .presentationDetents([.large])
+        .presentationBackground(Color.surface)
+        .sensoryFeedback(.selection, trigger: model.selected.count)
         .task { await model.loadRecents() }
     }
 
-    private func field(_ placeholder: String, text: Binding<String>) -> some View {
-        TextField(placeholder, text: text, axis: .vertical)
-            .lineLimit(1...4)
-            .font(.system(size: 15))
-            .foregroundStyle(BK.ink)
-            .padding(12)
-            .background(BK.card)
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BK.ink.opacity(0.4), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+    /// A 64 pt face, first name below, an ink tick when picked.
+    private func pick(_ p: MessagePerson) -> some View {
+        let on = model.selected.contains { $0.username == p.username }
+        return Button { model.toggle(p) } label: {
+            VStack(spacing: 6) {
+                AvatarView(url: p.avatarURL, size: 64, name: p.displayName)
+                    .overlay(alignment: .bottomTrailing) {
+                        if on {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.onInk)
+                                .frame(width: 22, height: 22)
+                                .background(Color.ink, in: Circle())
+                                .overlay(Circle().stroke(Color.surface, lineWidth: 2))
+                                .offset(x: 4, y: 2)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
+                Text(p.displayName.components(separatedBy: " ").first ?? p.username)
+                    .font(.geist(12, relativeTo: .caption))
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .animation(.cwSpring, value: on)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(p.displayName)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// The sheets' search capsule: surface-2, search glyph, 44 tall.
+struct CWSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(DockTab.search.icon).resizable().frame(width: 18, height: 18).foregroundStyle(Color.muted)
+                .accessibilityHidden(true)
+            TextField(placeholder, text: $text, prompt: fieldPrompt(placeholder))
+                .font(.geist(16, relativeTo: .body))
+                .foregroundStyle(Color.ink)
+                .tint(Color.ink)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(Color.surface2, in: Capsule())
     }
 }
 
@@ -1276,22 +1505,18 @@ private struct BookPickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("SEND A BOOK").font(.system(size: 15, weight: .black, design: .monospaced)).tracking(2).foregroundStyle(BK.ink)
-            TextField("Search books", text: $query)
-                .font(.system(size: 15)).foregroundStyle(BK.ink)
-                .padding(12).background(BK.card)
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BK.ink.opacity(0.4), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text("Send a book").cw(.title3).foregroundStyle(Color.ink)
+            CWSearchField(placeholder: "Search books", text: $query)
                 .onChange(of: query) { _, q in search(q) }
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(results) { b in
                         Button { onPick(b) } label: {
                             HStack(spacing: 12) {
-                                BookCoverView(url: b.coverURL, width: 40, cornerRadius: 3)
+                                BookCoverView(url: b.coverURL, width: 40, cornerRadius: 3, title: b.title)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(b.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(BK.ink).lineLimit(2)
-                                    Text(b.authorLine).font(.system(size: 12)).foregroundStyle(BK.muted).lineLimit(1)
+                                    Text(b.title).font(.geist(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink).lineLimit(2)
+                                    Text(b.authorLine).cw(.caption).fontWeight(.regular).foregroundStyle(Color.muted).lineLimit(1)
                                 }
                                 Spacer()
                             }
@@ -1302,10 +1527,11 @@ private struct BookPickerSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .padding(20)
-        .background(BK.paper.ignoresSafeArea())
-        .environment(\.colorScheme, .light)
+        .padding(CW.gutter)
+        .background(Color.surface)
+        .presentationBackground(Color.surface)
     }
 
     private func search(_ q: String) {
@@ -1324,62 +1550,11 @@ private struct BookPickerSheet: View {
 
 // MARK: - Small shared pieces
 
-struct MonoChip: View {
-    let label: String
-    let on: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .tracking(1.4)
-                .foregroundStyle(on ? BK.paper : BK.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .brutalPlate(fill: on ? BK.ink : BK.card, borderWidth: 1.5, offset: 2)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
+/// A card's mono label ("Book · 2021 · 476 pp").
 private struct MsgEyebrow: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 9.5, design: .monospaced)).tracking(1.6).foregroundStyle(BK.muted).lineLimit(1)
-    }
-}
-
-private struct CenterNote: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(.system(size: 15, design: .serif).italic())
-            .foregroundStyle(BK.muted)
-            .multilineTextAlignment(.center)
-            .padding(40)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-struct PillChip: View {
-    let label: String
-    let on: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .tracking(1.2)
-                .foregroundStyle(on ? BK.paper : BK.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(on ? BK.ink : BK.card)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(BK.ink.opacity(on ? 1 : 0.25), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
+        Text(text).cw(.label).foregroundStyle(Color.muted).lineLimit(1)
     }
 }
 

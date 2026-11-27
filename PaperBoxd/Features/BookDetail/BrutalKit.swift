@@ -1,27 +1,24 @@
 import SwiftUI
 
-// MARK: - Book-page fixed light palette
+// MARK: - Old brutal palette → Cover Wall tokens
 //
-// The book page is light-mode only. Asset-catalog Color("…") resolve against the
-// device trait collection (so dark-mode variants leak through even when the SwiftUI
-// environment is forced to .light). Using fixed values guarantees light, and mirrors
-// the design tokens in "Book Page - Brutalist Mobile.html".
+// ponytail: alias until Phase 10 deletes it. Screen phases swap each call
+// site to the token directly. crimson/accent have no Cover Wall equivalent,
+// so they read as ink (fills already carry cream/paper text).
 enum BK {
-    static let paper  = Color(red: 0.949, green: 0.929, blue: 0.882) // #f2ede1
-    static let paper2 = Color(red: 0.914, green: 0.886, blue: 0.820) // #e9e2d1
-    static let card   = Color(red: 0.992, green: 0.984, blue: 0.965) // #fdfbf6
-    static let ink    = Color(red: 0.082, green: 0.082, blue: 0.075) // #151513
-    static let muted  = Color(red: 0.416, green: 0.392, blue: 0.337) // #6a6456
-    static let accent = Color(red: 0.824, green: 0.231, blue: 0.149) // #d23b26
+    static let paper  = Color.paper     // ponytail: alias until Phase 10 deletes it
+    static let paper2 = Color.surface2  // ponytail: alias until Phase 10 deletes it
+    static let card   = Color.surface   // ponytail: alias until Phase 10 deletes it
+    static let ink    = Color.ink       // ponytail: alias until Phase 10 deletes it
+    static let muted  = Color.muted     // ponytail: alias until Phase 10 deletes it
+    static let accent = Color.ink       // ponytail: alias until Phase 10 deletes it
 
-    // Welcome / onboarding tokens. Same paper ground; the auth and onboarding
-    // run adds saturated cloth colours so the shelf reads as bound books.
-    static let crimson = Color(hex: "C0271C") // primary CTA
+    static let crimson = Color.ink      // ponytail: alias until Phase 10 deletes it
     static let ochre   = Color(hex: "C9962B")
     static let forest  = Color(hex: "1B4B3C")
-    static let cream   = Color(hex: "FFF6E9") // type on crimson / ink
-    static let field   = Color(hex: "F6EFDF") // input wells
-    static let sepia   = Color(hex: "7A4A2E") // serif italic sub-heads
+    static let cream   = Color.onInk    // ponytail: alias until Phase 10 deletes it
+    static let field   = Color.surface2 // ponytail: alias until Phase 10 deletes it
+    static let sepia   = Color.muted    // ponytail: alias until Phase 10 deletes it
     static let sage    = Color(hex: "2F7D5A") // "available" affirmation
     static let plank   = Color(hex: "3A2C1C") // shelf board and its shadow
 }
@@ -69,8 +66,11 @@ extension View {
     func popEffect(trigger: Int) -> some View { modifier(PopEffect(trigger: trigger)) }
 }
 
-// MARK: 2 — Brutal offset-shadow button
+// MARK: 2 — Button (now the Cover Wall pill)
 
+/// ponytail: alias until Phase 10 deletes it. Renders the Cover Wall pill:
+/// `fill` behind the label, a Line 2 hairline (visible on paper fills, lost on
+/// ink), press = 0.97 in d1. The shadow/border/offset arguments are ignored.
 struct BrutalButtonStyle: ButtonStyle {
     var fill: Color
     var shadowColor: Color = BK.ink
@@ -79,19 +79,22 @@ struct BrutalButtonStyle: ButtonStyle {
     var offset: CGFloat = 4
 
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
+        BrutalButtonBody(configuration: configuration, fill: fill)
+    }
+}
+
+private struct BrutalButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let fill: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         configuration.label
-            .background(fill)
-            .overlay(Rectangle().strokeBorder(border, lineWidth: borderWidth))
-            // hard offset shadow sits behind the face; collapses to 0 on press
-            .background(alignment: .topLeading) {
-                Rectangle()
-                    .fill(shadowColor)
-                    .offset(x: pressed ? 0 : offset, y: pressed ? 0 : offset)
-            }
-            // face pushes into its own shadow
-            .offset(x: pressed ? offset : 0, y: pressed ? offset : 0)
-            .animation(nil, value: pressed) // instant, brutalist
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.line2, lineWidth: 1))
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(.cwOut(CW.d1), value: configuration.isPressed)
     }
 }
 
@@ -107,76 +110,21 @@ extension AnyTransition {
     }
 }
 
-// MARK: 4 — Brutal plate (static twin of BrutalButtonStyle)
-
-private struct BrutalPlate: ViewModifier {
-    var fill: Color
-    var border: Color
-    var borderWidth: CGFloat
-    var offset: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .background(fill)
-            .overlay(Rectangle().strokeBorder(border, lineWidth: borderWidth))
-            .background(alignment: .topLeading) {
-                Rectangle().fill(border).offset(x: offset, y: offset)
-            }
-            // reserve the shadow's room so it can't clip against a sibling
-            .padding(.trailing, offset)
-            .padding(.bottom, offset)
-    }
-}
+// MARK: 4 — Plate (now a surface card)
 
 extension View {
-    /// Flat fill, hard border, hard offset shadow — the non-interactive twin of
-    /// `BrutalButtonStyle`, used for cards and section plates.
+    /// ponytail: alias until Phase 10 deletes it. A Cover Wall card: `fill`
+    /// (surface by default), 18 pt corners, a Line hairline, no offset shadow.
+    /// border/borderWidth/offset are ignored.
     func brutalPlate(
-        fill: Color = BK.paper,
+        fill: Color = .surface,
         border: Color = BK.ink,
         borderWidth: CGFloat = 2,
         offset: CGFloat = 5
     ) -> some View {
-        modifier(BrutalPlate(fill: fill, border: border, borderWidth: borderWidth, offset: offset))
-    }
-}
-
-// MARK: 4.5 — Shared step header (welcome → signup → username → genres)
-
-/// "‹ STEP n / total" + a dash progress track. Shared by the paper-themed
-/// signup screen (Auth) and the onboarding screens so the run reads as one
-/// continuous three-step flow, not two separate flows glued together.
-struct PBStepHeader: View {
-    let step: Int
-    var total: Int = 3
-    var onBack: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                if let onBack {
-                    Button(action: onBack) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(BK.ink)
-                    }
-                    .padding(.trailing, 2)
-                }
-                Text("STEP \(step) / \(total)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .kerning(1.4)
-                    .foregroundStyle(BK.muted)
-            }
-            HStack(spacing: 4) {
-                ForEach(1 ... total, id: \.self) { i in
-                    Rectangle()
-                        .fill(i <= step ? BK.ink : BK.card)
-                        .frame(height: 3)
-                        .overlay(Rectangle().stroke(BK.ink.opacity(i <= step ? 0 : 0.3), lineWidth: 1))
-                }
-            }
-            .frame(height: 3)
-        }
+        let shape = RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous)
+        return background(fill, in: shape)
+            .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
     }
 }
 

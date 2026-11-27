@@ -1,16 +1,29 @@
 import SwiftUI
+import PhotosUI
 import Combine
 
+/// Edit profile (AppEditProfile 01–05), a large sheet from Profile. The banner
+/// and photo sit on top and are edited in place (PhotosPicker, then the dark
+/// crop stage). Below them: Name, Username, Bio, Pronouns + Link, and Personal
+/// (gender, birthday). Picked images upload on Save, so Cancel can still
+/// discard everything.
 struct EditProfileView: View {
     @StateObject private var vm: EditProfileViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Called after a successful save so the profile screen can refresh.
     let onSaved: () -> Void
 
-    @State private var showPicker = false
-    @State private var pickedAvatar: Image?
+    @State private var bannerItem: PhotosPickerItem?
+    @State private var avatarItem: PhotosPickerItem?
+    @State private var cropTarget: CropTarget?
+    @State private var confirmDiscard = false
     @State private var customGender = false
+    @State private var saved = 0
+    @FocusState private var focus: Field?
+
+    private enum Field { case name, username, bio, link, gender }
 
     private static let genderOptions = [
         "Female", "Male", "Non-binary", "Transgender", "Intersex", "Prefer not to say", "Custom",
@@ -28,278 +41,254 @@ struct EditProfileView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color("Background").ignoresSafeArea()
-
-                ScrollView {
-                    VStack(spacing: 30) {
-                        avatarHeader
-
-                        section("Identity") {
-                            stackedRow("Username") { usernameControl }
-                            rowDivider
-                            stackedRow("Name") {
-                                TextField("Your name", text: $vm.name)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(Color("TextPrimary"))
-                            }
-                            rowDivider
-                            stackedRow("Bio") { bioControl }
-                        }
-
-                        section("Personal") {
-                            birthdayRow
-                            rowDivider
-                            stackedRow("Pronouns") { pronounChips }
-                            rowDivider
-                            stackedRow("Gender") { genderControl }
-                        }
-
-                        section("Online") {
-                            stackedRow("Link") {
-                                TextField("https://…", text: $vm.links)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(Color("TextPrimary"))
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .keyboardType(.URL)
-                            }
-                        }
-
-                        if let err = vm.errorMessage {
-                            Text(err)
-                                .font(.system(size: 13))
-                                .foregroundStyle(PB.likeRed)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 12)
-                    .padding(.bottom, 32)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    media
+                    form
+                        .padding(.horizontal, CW.gutter)
+                        .padding(.top, 16)
+                        .opacity(vm.isSaving ? 0.5 : 1)
+                        .disabled(vm.isSaving)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .padding(.top, 4)
+                .padding(.bottom, 32)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color.paper)
             .navigationTitle("Edit profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(Color("TextSecondary"))
+                    Button("Cancel") {
+                        if vm.hasChanges { confirmDiscard = true } else { dismiss() }
+                    }
+                    .disabled(vm.isSaving)
+                    .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                        Button("Discard changes", role: .destructive) { dismiss() }
+                        Button("Keep editing", role: .cancel) {}
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         Task {
-                            if await vm.save() { onSaved(); dismiss() }
+                            guard await vm.save() else { return }
+                            saved += 1
+                            onSaved()
+                            dismiss()
                         }
                     } label: {
-                        if vm.isSaving {
-                            PBSpinner()
-                        } else {
-                            Text("Save").fontWeight(.semibold).foregroundStyle(Color("Accent"))
-                        }
+                        if vm.isSaving { ProgressView().tint(Color.onInk) } else { Text("Save") }
                     }
-                    .disabled(vm.isSaving)
+                    .modifier(InkBarButton())
+                    .disabled(!vm.canSave)
+                    .accessibilityLabel(vm.isSaving ? "Saving" : "Save")
                 }
             }
-            .sheet(isPresented: $showPicker) {
-                ImagePicker(source: .photoLibrary) { image in
-                    guard let data = image.avatarJPEGData() else { return }
-                    pickedAvatar = Image(uiImage: image)
-                    Task { await vm.uploadAvatar(data) }
+        }
+        .tint(Color.ink)
+        .interactiveDismissDisabled(vm.hasChanges || vm.isSaving)
+        .sensoryFeedback(.impact(weight: .light), trigger: saved)
+        .onChange(of: bannerItem) { _, item in load(item, as: .banner) }
+        .onChange(of: avatarItem) { _, item in load(item, as: .avatar) }
+        .fullScreenCover(item: $cropTarget) { target in
+            ImageCropper(image: target.image, round: target.kind == .avatar,
+                         output: target.kind == .avatar ? CGSize(width: 400, height: 400) : CGSize(width: 1500, height: 500)) { cropped in
+                switch target.kind {
+                case .avatar: vm.pendingAvatar = cropped; vm.photoError = nil
+                case .banner: vm.pendingBanner = cropped; vm.bannerError = nil
                 }
             }
         }
     }
 
-    // MARK: - Avatar header (focal)
-
-    private var previewName: String {
-        let n = vm.name.trimmingCharacters(in: .whitespaces)
-        return n.isEmpty ? vm.username : n
+    /// Hands a picked photo to the crop stage, then clears the picker so the
+    /// same photo can be picked again.
+    private func load(_ item: PhotosPickerItem?, as kind: CropTarget.Kind) {
+        guard let item else { return }
+        Task {
+            if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                cropTarget = CropTarget(kind: kind, image: image.forCropping())
+            } else if kind == .avatar {
+                vm.photoError = "Couldn't open that photo."
+            } else {
+                vm.bannerError = "Couldn't open that photo."
+            }
+            bannerItem = nil
+            avatarItem = nil
+        }
     }
 
-    private var avatarHeader: some View {
-        VStack(spacing: 14) {
-            Button { showPicker = true } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    Group {
-                        if let pickedAvatar {
-                            pickedAvatar.resizable().scaledToFill()
-                        } else if let url = vm.avatarURL, let u = URL(string: url) {
-                            AsyncImage(url: u) { img in
-                                img.resizable().scaledToFill()
-                            } placeholder: { PB.avatarGradient }
-                        } else {
-                            PB.avatarGradient
+    // MARK: - Banner and photo
+
+    private var media: some View {
+        // PhotosPicker's label isn't main-actor, so read the model first.
+        let banner = vm.pendingBanner, bannerURL = vm.bannerURL.flatMap(URL.init(string:))
+        let avatar = vm.pendingAvatar, avatarURL = vm.avatarURL, name = vm.name
+        return VStack(alignment: .leading, spacing: 8) {
+            PhotosPicker(selection: $bannerItem, matching: .images) {
+                Color.surface3
+                    .frame(height: 118)
+                    .overlay {
+                        if let img = banner {
+                            Image(uiImage: img).resizable().scaledToFill()
+                        } else if let url = bannerURL {
+                            AsyncImage(url: url) { $0.image?.resizable().scaledToFill() }
                         }
                     }
-                    .frame(width: 104, height: 104)
-                    .clipShape(Circle())
-                    .overlay(Circle().strokeBorder(Color("Border"), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.14), radius: 16, y: 7)
+                    .clipShape(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous))
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "camera")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.ink)
+                            .frame(width: 36, height: 36)
+                            .cwGlassCircle()
+                            .padding(10)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Change banner")
+            .padding(.horizontal, CW.gutter)
 
+            PhotosPicker(selection: $avatarItem, matching: .images) {
+                Group {
+                    if let img = avatar {
+                        Image(uiImage: img).resizable().scaledToFill()
+                            .frame(width: 80, height: 80)
+                            .clipShape(Circle())
+                    } else {
+                        AvatarView(url: avatarURL, size: 80, name: name)
+                    }
+                }
+                .padding(4)
+                .background(Color.paper, in: Circle())
+                .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "camera.fill")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color("Background"))
+                        .foregroundStyle(Color.onInk)
                         .frame(width: 30, height: 30)
-                        .background(Color("TextPrimary"), in: Circle())
-                        .overlay(Circle().strokeBorder(Color("Background"), lineWidth: 2.5))
+                        .background(Color.ink, in: Circle())
+                        .overlay(Circle().stroke(Color.paper, lineWidth: 3))
+                        .offset(x: 2, y: 2)
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Change photo")
+            .padding(.top, -52) // 44 pt over the banner, less the 8 pt stack gap
+            .padding(.leading, CW.gutter + 14)
 
-            VStack(spacing: 3) {
-                Text(previewName)
-                    .font(PB.serif(23))
-                    .foregroundStyle(Color("TextPrimary"))
-                Text("@\(vm.username)")
-                    .font(PB.mono(12))
-                    .foregroundStyle(Color("TextSecondary"))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.bottom, 2)
-    }
-
-    // MARK: - Section scaffolding
-
-    @ViewBuilder
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased())
-                .font(PB.mono(10.5)).tracking(2)
-                .foregroundStyle(Color("TextSecondary").opacity(0.7))
-                .padding(.leading, 6)
-            VStack(spacing: 0) { content() }
-                .background(Color("Surface"), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color("Border").opacity(0.55), lineWidth: 1))
-        }
-    }
-
-    private var rowDivider: some View {
-        Rectangle().fill(Color("Border").opacity(0.45)).frame(height: 1).padding(.leading, 16)
-    }
-
-    @ViewBuilder
-    private func stackedRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(label.uppercased())
-                .font(PB.mono(9.5)).tracking(1.5)
-                .foregroundStyle(Color("TextSecondary"))
-            control()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.vertical, 13)
-    }
-
-    // MARK: - Username (with live availability)
-
-    private var usernameControl: some View {
-        HStack(spacing: 10) {
-            TextField("Unique handle", text: $vm.username)
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .foregroundStyle(Color("TextPrimary"))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onChange(of: vm.username) { _, _ in vm.onUsernameChange() }
-
-            if vm.checkingUsername {
-                ProgressView().controlSize(.small)
-            } else if vm.usernameAvailable == true {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-            } else if vm.usernameAvailable == false {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(PB.likeRed)
+            ForEach([vm.bannerError, vm.photoError].compactMap { $0 }, id: \.self) { line in
+                Text(line)
+                    .cw(.footnote)
+                    .foregroundStyle(Color.danger)
+                    .padding(.horizontal, CW.gutter)
             }
         }
     }
 
-    // MARK: - Bio (with counter)
+    // MARK: - Form
 
-    private var bioControl: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            TextEditor(text: $vm.bio)
-                .font(.system(size: 16, design: .serif))
-                .foregroundStyle(Color("TextPrimary"))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 78, alignment: .topLeading)
-                .padding(.horizontal, -5)
-            Text("\(vm.bio.count)/160")
-                .font(PB.mono(9.5))
-                .foregroundStyle(vm.bio.count > 160 ? PB.likeRed : Color("TextSecondary").opacity(0.55))
-        }
-    }
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            CWField("Name", isFocused: focus == .name) {
+                TextField("", text: $vm.name, prompt: fieldPrompt("Your name"))
+                    .textContentType(.name)
+                    .focused($focus, equals: .name)
+            }
 
-    // MARK: - Birthday
-
-    private var birthdayBinding: Binding<Date> {
-        Binding(
-            get: { vm.birthdayDate ?? (Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1)) ?? Date()) },
-            set: { vm.birthdayDate = $0 }
-        )
-    }
-
-    private var birthdayRow: some View {
-        HStack {
-            Text("BIRTHDAY")
-                .font(PB.mono(9.5)).tracking(1.5)
-                .foregroundStyle(Color("TextSecondary"))
-            Spacer()
-            if vm.birthdayDate != nil {
-                DatePicker("", selection: birthdayBinding, in: ...Date(), displayedComponents: .date)
-                    .labelsHidden()
-                Button {
-                    vm.birthdayDate = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(Color("TextSecondary").opacity(0.5))
+            CWField(label: "Username", hint: usernameHint.text, hintTone: usernameHint.tone,
+                    error: vm.usernameError, isFocused: focus == .username) {
+                if vm.usernameState == .checking { PBSpinner(size: 13) }
+            } box: {
+                HStack(spacing: 1) {
+                    Text("@").foregroundStyle(Color.muted)
+                    TextField("", text: $vm.username, prompt: fieldPrompt("Unique handle"))
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focus, equals: .username)
+                        .onChange(of: vm.username) { _, _ in vm.onUsernameChange() }
                 }
-                .buttonStyle(.plain)
-                .padding(.leading, 4)
-            } else {
-                Button {
-                    vm.birthdayDate = Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1))
-                } label: {
-                    Text("Add")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color("Accent"))
+            }
+
+            VStack(alignment: .trailing, spacing: 6) {
+                CWField("Bio", isFocused: focus == .bio) {
+                    TextField("", text: $vm.bio, prompt: fieldPrompt("A line about you"), axis: .vertical)
+                        .lineLimit(3...8)
+                        .frame(minHeight: 56, alignment: .top)
+                        .padding(.vertical, 14)
+                        .focused($focus, equals: .bio)
                 }
-                .buttonStyle(.plain)
+                Text("\(vm.bio.count)/160")
+                    .font(.geistMono(12, .medium, relativeTo: .caption))
+                    .monospacedDigit()
+                    .foregroundStyle(vm.bio.count > 160 ? Color.danger : Color.muted)
+            }
+
+            // Two up, as drawn; stacked at accessibility sizes.
+            let pair = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+            pair {
+                CWField("Pronouns", isFocused: false) { pronounMenu }
+                CWField("Link", isFocused: focus == .link) {
+                    TextField("", text: $vm.links, prompt: fieldPrompt("https://…"))
+                        .textContentType(.URL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focus, equals: .link)
+                }
+            }
+
+            Text("Personal")
+                .cw(.label)
+                .foregroundStyle(Color.muted)
+                .padding(.top, 18)
+
+            CWField("Gender", isFocused: false) { genderMenu }
+            if customGender {
+                CWField("Your gender", isFocused: focus == .gender) {
+                    TextField("", text: $vm.gender, prompt: fieldPrompt("Enter gender"))
+                        .focused($focus, equals: .gender)
+                }
+            }
+            CWField("Birthday", isFocused: false) { birthdayBox }
+
+            if let err = vm.errorMessage {
+                Text(err)
+                    .cw(.footnote)
+                    .foregroundStyle(Color.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 13)
     }
 
-    // MARK: - Pronouns (chip multi-select, max 2)
+    // MARK: - Username
 
-    private var pronounChips: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 62), spacing: 8, alignment: .leading)],
-            alignment: .leading, spacing: 8
-        ) {
+    private var usernameHint: (text: String, tone: Color) {
+        let name = vm.username.lowercased().trimmingCharacters(in: .whitespaces)
+        switch vm.usernameState {
+        case .checking: return ("Checking @\(name)…", .muted)
+        case .available: return ("@\(name) is available", .ink)
+        default: return ("Unique handle", .muted)
+        }
+    }
+
+    // MARK: - Pronouns (up to two)
+
+    private var pronounMenu: some View {
+        Menu {
             ForEach(Self.pronounOptions, id: \.self) { opt in
                 let selected = vm.pronouns.contains(opt)
-                let atMax = vm.pronouns.count >= 2 && !selected
-                Button { togglePronoun(opt) } label: {
-                    Text(opt)
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .frame(maxWidth: .infinity)
-                        .background(selected ? Color("TextPrimary") : Color("Background"), in: Capsule())
-                        .foregroundStyle(selected ? Color("Background") : Color("TextPrimary"))
-                        .overlay(Capsule().strokeBorder(Color("Border"), lineWidth: selected ? 0 : 1))
-                        .opacity(atMax ? 0.35 : 1)
-                }
-                .buttonStyle(.plain)
-                .disabled(atMax)
-                .animation(.easeOut(duration: 0.15), value: selected)
+                Toggle(opt, isOn: Binding(get: { selected }, set: { _ in togglePronoun(opt) }))
+                    .disabled(!selected && vm.pronouns.count >= 2)
             }
+        } label: {
+            menuLabel(vm.pronouns.isEmpty ? "Select" : vm.pronouns.joined(separator: " / "),
+                      placeholder: vm.pronouns.isEmpty)
         }
+        .menuActionDismissBehavior(.disabled)
+        .accessibilityLabel("Pronouns, up to two")
     }
 
     private func togglePronoun(_ opt: String) {
@@ -312,38 +301,18 @@ struct EditProfileView: View {
 
     // MARK: - Gender
 
-    private var genderControl: some View {
-        VStack(spacing: 10) {
-            Menu {
-                ForEach(Self.genderOptions, id: \.self) { opt in
-                    Button(opt) { selectGender(opt) }
-                }
-            } label: {
-                HStack {
-                    Text(genderDisplay)
-                        .font(.system(size: 16))
-                        .foregroundStyle(vm.gender.isEmpty && !customGender ? Color("TextSecondary") : Color("TextPrimary"))
-                    Spacer()
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color("TextSecondary"))
-                }
+    private var genderMenu: some View {
+        Menu {
+            ForEach(Self.genderOptions, id: \.self) { opt in
+                Button(opt) { selectGender(opt) }
             }
-
-            if customGender {
-                TextField("Enter gender", text: $vm.gender)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 16))
-                    .foregroundStyle(Color("TextPrimary"))
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(Color("Background"), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color("Border"), lineWidth: 1))
-            }
+        } label: {
+            menuLabel(genderDisplay, placeholder: vm.gender.isEmpty && !customGender)
         }
     }
 
     private var genderDisplay: String {
-        if customGender { return vm.gender.isEmpty ? "Custom" : vm.gender }
+        if customGender { return "Custom" }
         return vm.gender.isEmpty ? "Select gender" : vm.gender
     }
 
@@ -351,30 +320,104 @@ struct EditProfileView: View {
         if option == "Custom" {
             customGender = true
             if Self.genderOptions.contains(vm.gender) { vm.gender = "" }
+            focus = .gender
         } else {
             customGender = false
             vm.gender = option
+        }
+    }
+
+    private func menuLabel(_ text: String, placeholder: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .foregroundStyle(placeholder ? Color.muted : Color.ink)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.muted)
+        }
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: - Birthday
+
+    private var birthdayBinding: Binding<Date> {
+        Binding(
+            get: { vm.birthdayDate ?? EditProfileViewModel.defaultBirthday },
+            set: { vm.birthdayDate = $0 }
+        )
+    }
+
+    @ViewBuilder
+    private var birthdayBox: some View {
+        HStack {
+            if vm.birthdayDate != nil {
+                DatePicker("Birthday", selection: birthdayBinding, in: ...Date(), displayedComponents: .date)
+                    .datePickerStyle(.compact)
+                    .labelsHidden()
+                Spacer(minLength: 0)
+                Button { vm.birthdayDate = nil } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Color.muted)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove birthday")
+            } else {
+                Button { vm.birthdayDate = EditProfileViewModel.defaultBirthday } label: {
+                    Text("Add")
+                        .foregroundStyle(Color.ink)
+                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add birthday")
+            }
+        }
+    }
+}
+
+/// The board's ink Save: the system's prominent bar button, tinted ink.
+private struct InkBarButton: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.buttonStyle(.glassProminent)
+        } else {
+            content.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
         }
     }
 }
 
 @MainActor
 final class EditProfileViewModel: ObservableObject {
+    enum UsernameState { case unchanged, invalid, checking, available, taken, unknown }
+
     @Published var name: String
     @Published var bio: String
-    @Published var pronouns: [String]   // selected pronoun chips (max 2)
+    @Published var pronouns: [String]   // up to two of `pronounOptions`
     @Published var avatarURL: String?
+    @Published var bannerURL: String?
     @Published var username: String
     @Published var birthdayDate: Date?
     @Published var gender: String
     @Published var links: String      // single URL in the UI; sent as [String]
-    @Published var usernameAvailable: Bool?
-    @Published var checkingUsername = false
+    @Published var usernameState: UsernameState = .unchanged
+    @Published var pendingAvatar: UIImage?
+    @Published var pendingBanner: UIImage?
     @Published var isSaving = false
     @Published var errorMessage: String?
+    @Published var photoError: String?
+    @Published var bannerError: String?
+    @Published private var serverUsernameError: String?
 
     let originalUsername: String
+    private var initial: [String] = []
     private var usernameCheckTask: Task<Void, Never>?
+
+    static let defaultBirthday = Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1)) ?? Date()
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -389,35 +432,45 @@ final class EditProfileViewModel: ObservableObject {
         username = profile.username
         name = profile.name
         bio = profile.bio ?? ""
-        // Normalize stored pronouns (possibly lowercased) to the canonical chip
-        // labels so the matching chips highlight on open.
+        // Stored pronouns may be lowercased; match them to the menu's labels.
         pronouns = profile.pronouns.map { p in
             EditProfileView.pronounOptions.first { $0.lowercased() == p.lowercased() } ?? p
         }
         avatarURL = profile.avatarURL
+        bannerURL = profile.bannerURL
         gender = profile.gender ?? ""
         links = profile.links.first ?? ""
-        if let b = profile.birthday {
-            birthdayDate = Self.dateFormatter.date(from: b)
-        }
+        birthdayDate = profile.birthday.flatMap { Self.dateFormatter.date(from: $0) }
+        initial = fields
     }
 
-    /// Debounced username availability check against the backend.
+    /// Every editable value as text, to tell whether anything changed.
+    private var fields: [String] {
+        [name, username, bio, pronouns.joined(separator: ","), gender, links,
+         birthdayDate.map { Self.dateFormatter.string(from: $0) } ?? ""]
+    }
+
+    var hasChanges: Bool { fields != initial || pendingAvatar != nil || pendingBanner != nil }
+
+    /// Save waits on a bad or unchecked handle and an over-long bio.
+    var canSave: Bool {
+        !isSaving && bio.count <= 160 && ![.invalid, .taken, .checking].contains(usernameState)
+    }
+
+    var usernameError: String? {
+        if usernameState == .invalid || usernameState == .taken { return "That username is taken or invalid." }
+        return serverUsernameError
+    }
+
+    /// Debounced availability check: the shared rule first, then the server.
     func onUsernameChange() {
         usernameCheckTask?.cancel()
+        serverUsernameError = nil
         let candidate = username.lowercased().trimmingCharacters(in: .whitespaces)
-        guard candidate != originalUsername.lowercased() else {
-            usernameAvailable = nil
-            checkingUsername = false
-            return
-        }
-        guard candidate.range(of: "^[a-z0-9_]{3,30}$", options: .regularExpression) != nil else {
-            usernameAvailable = false
-            checkingUsername = false
-            return
-        }
+        guard candidate != originalUsername.lowercased() else { usernameState = .unchanged; return }
+        guard Username.isValid(candidate) else { usernameState = .invalid; return }
+        usernameState = .checking
         usernameCheckTask = Task { @MainActor in
-            checkingUsername = true
             try? await Task.sleep(nanoseconds: 500_000_000)
             if Task.isCancelled { return }
             let resp: CheckUsernameResponse? = try? await APIClient.shared.request(
@@ -426,54 +479,50 @@ final class EditProfileViewModel: ObservableObject {
                 requiresAuth: false
             )
             if Task.isCancelled { return }
-            usernameAvailable = resp?.available
-            checkingUsername = false
+            switch resp?.available {
+            case true?: usernameState = .available
+            case false?: usernameState = .taken
+            case nil: usernameState = .unknown // no answer: let the server decide on Save
+            }
         }
     }
 
-    @discardableResult
-    func uploadAvatar(_ data: Data) async -> Bool {
-        do {
-            let updated: UserProfile = try await APIClient.shared.upload(
-                path: Endpoints.avatarUpload,
-                fileData: data, fileName: "avatar.jpg", mimeType: "image/jpeg",
-                requiresAuth: true
-            )
-            avatarURL = updated.avatarURL
-            // Tell the dock + AppState to refresh; their copy of the URL is now stale.
-            NotificationCenter.default.post(
-                name: .paperboxdAvatarUpdated,
-                object: nil,
-                userInfo: updated.avatarURL.map { ["url": $0] }
-            )
-            return true
-        } catch let e as APIError {
-            errorMessage = e.errorDescription; return false
-        } catch {
-            errorMessage = error.localizedDescription; return false
-        }
-    }
-
+    /// Uploads any new photo and banner, then saves the fields. A failure stops
+    /// there and keeps everything, with the reason on the part that failed.
     func save() async -> Bool {
         isSaving = true; defer { isSaving = false }
-        errorMessage = nil
+        errorMessage = nil; photoError = nil; bannerError = nil; serverUsernameError = nil
+
+        if let img = pendingAvatar {
+            do {
+                let updated = try await upload(img, to: Endpoints.avatarUpload, name: "avatar.jpg")
+                avatarURL = updated.avatarURL
+                pendingAvatar = nil
+                // The dock and AppState hold their own copy of the URL.
+                NotificationCenter.default.post(name: .paperboxdAvatarUpdated, object: nil,
+                                                userInfo: updated.avatarURL.map { ["url": $0] })
+            } catch {
+                photoError = Self.message(error); return false
+            }
+        }
+        if let img = pendingBanner {
+            do {
+                bannerURL = try await upload(img, to: Endpoints.bannerUpload, name: "banner.jpg").bannerURL
+                pendingBanner = nil
+            } catch {
+                bannerError = Self.message(error); return false
+            }
+        }
 
         let trimmedUsername = username.lowercased().trimmingCharacters(in: .whitespaces)
         let usernameChanged = trimmedUsername != originalUsername.lowercased()
-        if usernameChanged && usernameAvailable == false {
-            errorMessage = "That username is taken or invalid."
-            return false
-        }
-
-        let pronounList = pronouns
         let trimmedLink = links.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedGender = gender.trimmingCharacters(in: .whitespaces)
-
         let body = ProfileUpdateBody(
             username: usernameChanged ? trimmedUsername : nil,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
-            pronouns: pronounList,
+            pronouns: pronouns,
             birthday: birthdayDate.map { Self.dateFormatter.string(from: $0) },
             gender: trimmedGender.isEmpty ? nil : trimmedGender,
             links: trimmedLink.isEmpty ? nil : [trimmedLink]
@@ -484,11 +533,28 @@ final class EditProfileViewModel: ObservableObject {
                 method: .put, body: body, requiresAuth: true
             )
             return true
-        } catch let e as APIError {
-            errorMessage = e.errorDescription; return false
         } catch {
-            errorMessage = error.localizedDescription; return false
+            let msg = Self.message(error)
+            // ponytail: matched on the server's wording; a field code would be exact.
+            if usernameChanged && msg.localizedCaseInsensitiveContains("username") {
+                serverUsernameError = msg
+            } else {
+                errorMessage = msg
+            }
+            return false
         }
+    }
+
+    private func upload(_ image: UIImage, to path: String, name: String) async throws -> UserProfile {
+        guard let data = image.jpegData(compressionQuality: 0.85) else {
+            throw APIError.validation(message: "Couldn't prepare that image.")
+        }
+        return try await APIClient.shared.upload(path: path, fileData: data, fileName: name,
+                                                 mimeType: "image/jpeg", requiresAuth: true)
+    }
+
+    private static func message(_ error: Error) -> String {
+        (error as? APIError)?.errorDescription ?? error.localizedDescription
     }
 }
 

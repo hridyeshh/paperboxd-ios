@@ -7,7 +7,7 @@ import Foundation
 /// below mirror `CalculateLevel` in `internal/service/xp_service.go` and exist
 /// only to draw the ring and say how far the next level is; if they ever drift,
 /// the server's `level` still wins and only the arc is slightly off.
-struct ReaderProgress: Equatable {
+struct ReaderProgress: Hashable {
     let level: Int
     let name: String
     let totalXP: Int

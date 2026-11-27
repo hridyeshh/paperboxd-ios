@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// GitHub-style reading heatmap, brutalist resolution: a hard black-bordered card
-/// with an offset drop-shadow, mono eyebrow + year tabs, a big page count, a
-/// month-labelled grid of pages-per-day cells, and a LESS→MORE legend with the
-/// streak line. Data comes from GET /reading/activity (see `ReadingActivity`).
+/// The reading heatmap (AppProfile 06): pages a day in five ink steps, with
+/// the year tabs, month labels, pages, days read and longest streak, laid
+/// straight on paper. Data comes from GET /reading/activity (`ReadingActivity`).
 struct ReadingHeatmapView: View {
     let activity: ReadingActivity
     let selectedYear: Int
@@ -13,68 +12,52 @@ struct ReadingHeatmapView: View {
     private let cell: CGFloat = 9
     private let gap: CGFloat = 3
 
-    // Terracotta "red" ramp (empty → most): matches the design's default accent.
+    /// Empty → most: surface-2, then ink at four strengths.
     private static let ramp: [Color] = [
-        Color(red: 0.925, green: 0.906, blue: 0.882), // 0 · empty
-        Color(red: 0.957, green: 0.824, blue: 0.741), // 1
-        Color(red: 0.906, green: 0.659, blue: 0.490), // 2
-        Color(red: 0.851, green: 0.478, blue: 0.290), // 3
-        Color(red: 0.749, green: 0.333, blue: 0.149), // 4
+        .surface2, .ink.opacity(0.22), .ink.opacity(0.45), .ink.opacity(0.7), .ink,
     ]
-    private var ink: Color { Color("TextPrimary") }
-    private var muted: Color { Color("TextSecondary") }
-    private var accent: Color { Self.ramp[4] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            headerRow
-            countRow.padding(.top, 10)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Reading activity").cw(.label).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    ForEach(yearTabs, id: \.self) { yr in
+                        let active = yr == selectedYear
+                        Button { onSelectYear(yr) } label: {
+                            Text(String(yr))
+                                .font(.geistMono(11, active ? .semibold : .regular, relativeTo: .caption2))
+                                .foregroundStyle(active ? Color.ink : Color.muted)
+                                .padding(.horizontal, 6)
+                                .frame(minHeight: 28)
+                                .background { if active { Capsule().fill(Color.surface2) } }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 4) {
-                    monthHeader
                     grid
+                    monthHeader
                 }
             }
             // The server caps the current year at today, so the grid's trailing
             // edge is the current week — land there instead of on January.
             .defaultScrollAnchor(.trailing)
-            .padding(.top, 14)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(Self.grouped(activity.totalPages)) pages over \(activity.daysRead) days in \(String(selectedYear))")
 
-            legendRow.padding(.top, 14)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color("Background"))
-        .overlay(Rectangle().strokeBorder(ink, lineWidth: 2))
-        .background(Rectangle().fill(ink).offset(x: 5, y: 5))
-    }
-
-    // MARK: - Header (eyebrow + year tabs)
-
-    private var headerRow: some View {
-        HStack(alignment: .center) {
-            Text("READING ACTIVITY")
-                .font(PB.mono(10, .medium))
-                .tracking(2.0)
-                .foregroundStyle(muted)
-            Spacer(minLength: 8)
-            HStack(spacing: 12) {
-                ForEach(yearTabs, id: \.self) { yr in
-                    let active = yr == selectedYear
-                    Button { onSelectYear(yr) } label: {
-                        Text("'\(String(format: "%02d", yr % 100))")
-                            .font(PB.mono(11, active ? .semibold : .regular))
-                            .foregroundStyle(active ? ink : muted)
-                            .overlay(alignment: .bottom) {
-                                if active {
-                                    Rectangle().fill(accent).frame(height: 2).offset(y: 4)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                }
+            HStack {
+                Text("\(Self.grouped(activity.totalPages)) pages")
+                Spacer(minLength: 8)
+                Text("\(activity.daysRead) days · \(activity.longestStreak)-day streak")
             }
+            .cw(.label)
+            .foregroundStyle(Color.muted)
         }
     }
 
@@ -84,28 +67,14 @@ struct ReadingHeatmapView: View {
         return [now - 2, now - 1, now]
     }
 
-    // MARK: - Page count
-
-    private var countRow: some View {
-        HStack(alignment: .lastTextBaseline, spacing: 8) {
-            Text(Self.grouped(activity.totalPages))
-                .font(PB.serif(34, .bold))
-                .foregroundStyle(ink)
-            Text("PAGES")
-                .font(PB.mono(11, .medium))
-                .tracking(1.5)
-                .foregroundStyle(muted)
-        }
-    }
-
-    // MARK: - Month header
+    // MARK: - Month labels (under the grid, as the board)
 
     private var monthHeader: some View {
         HStack(spacing: gap) {
             ForEach(Array(monthMarkers.enumerated()), id: \.offset) { _, label in
                 Text(label)
-                    .font(PB.mono(8.5))
-                    .foregroundStyle(muted)
+                    .font(.geistMono(9, .medium))
+                    .foregroundStyle(Color.muted)
                     .fixedSize()
                     .frame(width: cell, alignment: .leading)
             }
@@ -126,28 +95,6 @@ struct ReadingHeatmapView: View {
                     }
                 }
             }
-        }
-    }
-
-    // MARK: - Legend
-
-    private var legendRow: some View {
-        HStack(spacing: 6) {
-            Text("LESS").font(PB.mono(9)).foregroundStyle(muted)
-            ForEach(0..<Self.ramp.count, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(Self.ramp[i])
-                    .frame(width: cell, height: cell)
-            }
-            Text("MORE").font(PB.mono(9)).foregroundStyle(muted)
-            Spacer(minLength: 8)
-            (
-                Text("\(activity.daysRead) DAYS · ")
-                    .foregroundColor(muted)
-                + Text("\(activity.longestStreak)-DAY STREAK")
-                    .foregroundColor(ink)
-            )
-            .font(PB.mono(9.5, .medium))
         }
     }
 
@@ -194,7 +141,7 @@ struct ReadingHeatmapView: View {
         guard let startDate = Self.parse(activity.start),
               let endDate = Self.parse(activity.end) else { return [] }
 
-        let months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"]
+        let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
         let startWeekday = cal.component(.weekday, from: startDate)
         let gridStart = cal.date(byAdding: .day, value: -(startWeekday - 1), to: startDate)!
         // Walk the same padded range as `columns` so the header always has

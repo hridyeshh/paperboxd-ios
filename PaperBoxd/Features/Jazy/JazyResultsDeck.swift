@@ -1,51 +1,59 @@
 import SwiftUI
 
-/// Beats 03 and 04 of the Ask Jazy arc — the hinge and the resolution.
+/// Beats 03 and 04 of Ask Jazy (boards AppJazyDeck, AppJazyMatch).
 ///
-///   03 · The pull   one spine turns face-out; hard frames start thinning,
-///                   the hard shadow becomes a faint accent offset, the score
-///                   counts up in mono. Swipe left slots it back, right pulls
-///                   the next one out of the wall.
-///   04 · The match  everything exhales: no frames, no shadows, hairlines,
-///                   whitespace and serif — the same shape as `BreakdownScreen`.
-///
-/// The old rounded card with the "92% match" capsule and the blurred drop
-/// shadow is gone; so is `JZ`.
+///   03 · The pull   one cover comes out of the wall between two spines; the
+///                   score counts up in mono. Throw left slots it back, right
+///                   pulls the next; either way the next cover deals in.
+///   04 · The match  the screen exhales to surface: hairlines, whitespace,
+///                   and Open book zooms the cover into the Book page.
 struct JazyResultsDeck: View {
     let query: String
     /// Jazy's one-line framing of the deck ("Three quiet ones, since Stoner
-    /// landed"). Was decoded and never drawn — the librarian's voice with
-    /// the sound off.
+    /// landed"). Shown on the first card only.
     var intro: String? = nil
     let matches: [VibeMatch]
     let user: User
     let onClose: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var zoom
     @State private var index = 0
     /// false = 03 (the pull), true = 04 (the match). One book, two beats.
     @State private var expanded = false
-    @State private var leaving = false
-    @State private var drag: CGSize = .zero
+    /// The card being thrown. Kept after the throw so the old card stays
+    /// gone while the next one deals in.
+    @State private var leavingId: String?
     @State private var leavingDirection: CGFloat = -1
+    @State private var drag: CGSize = .zero
     @State private var openMatch: VibeMatch?
+    @State private var openCount = 0
+    @State private var standing = false
 
     private static let flickDistance: CGFloat = 110
 
     private var done: Bool { index >= matches.count }
     private var current: VibeMatch? { done ? nil : matches[index] }
+    private var pastThreshold: Bool { abs(drag.width) > Self.flickDistance }
+    /// Reduced motion: no follow, no tilt, no throw — covers crossfade.
+    private var motion: CGFloat { reduceMotion ? 0 : 1 }
 
     var body: some View {
         ZStack {
-            SK.bgSofter.ignoresSafeArea()
+            (expanded ? Color.surface : Color.paper).ignoresSafeArea()
 
             if done {
                 exhausted
+                    .transition(.opacity)
             } else if let current {
                 if expanded {
-                    JazyMatchSheet(query: query, match: current,
+                    JazyMatchSheet(query: query, match: current, zoom: zoom,
                                    onBack: { withAnimation(.easeInOut(duration: 0.35)) { expanded = false } },
-                                   onOpen: { openMatch = current },
-                                   onNext: { withAnimation(.easeInOut(duration: 0.35)) { expanded = false }; skip() })
+                                   onOpen: { openCount += 1; openMatch = current },
+                                   onNext: {
+                                       withAnimation(.easeInOut(duration: 0.35)) { expanded = false }
+                                       advance()
+                                   })
                         .transition(.opacity)
                 } else {
                     pullBeat(current)
@@ -53,10 +61,12 @@ struct JazyResultsDeck: View {
                 }
             }
         }
-        .preferredColorScheme(.light)
+        .sensoryFeedback(.impact(weight: .light), trigger: pastThreshold) { _, crossed in crossed }
+        .sensoryFeedback(.selection, trigger: index)
+        .sensoryFeedback(.impact(weight: .light), trigger: openCount)
         .fullScreenCover(item: $openMatch) { match in
             NavigationStack {
-                BookDetailView(bookId: match.book.id, user: user)
+                BookDetailView(bookId: match.book.id, user: user, jazyMatch: (match.matchPercent, query))
                     .navigationDestination(for: String.self) { bookId in
                         BookDetailView(bookId: bookId, user: user)
                     }
@@ -64,6 +74,8 @@ struct JazyResultsDeck: View {
             }
             // Covers sit above MainTabView's overlay; celebrations need their own.
             .overlay { CelebrationOverlayView() }
+            // The match cover grows into the Book page (iOS 18 zoom).
+            .navigationTransition(.zoom(sourceID: match.id, in: zoom))
         }
     }
 
@@ -71,70 +83,78 @@ struct JazyResultsDeck: View {
 
     private func pullBeat(_ match: VibeMatch) -> some View {
         VStack(spacing: 0) {
-            // The 2pt rule thins to a hairline here: the arc turning.
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    MonoLabel(text: "The pull", size: 10, tracking: 2.4, color: SK.ink, weight: .semibold)
+                    Text("The pull").foregroundStyle(Color.ink)
                     Spacer()
-                    MonoLabel(text: "03 / hinge", size: 9.5, tracking: 1.8, color: SK.faint)
+                    Text("03 / hinge").foregroundStyle(Color.muted)
                 }
-                Rectangle().fill(SK.ink.opacity(0.22)).frame(height: 1).padding(.top, 14)
+                .cw(.label)
+                Rectangle().fill(Color.line).frame(height: 1).padding(.top, 14)
                 Text("“\(query)”")
-                    .font(PB.serifItalic(14))
-                    .foregroundStyle(SK.sub)
+                    .font(.geist(14, relativeTo: .subheadline))
+                    .foregroundStyle(Color.ink2)
                     .lineLimit(1)
                     .padding(.top, 11)
                 if index == 0, let intro, !intro.isEmpty {
                     Text(intro)
-                        .font(.system(size: 12))
-                        .foregroundStyle(SK.faint)
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
                         .lineLimit(2)
-                        .padding(.top, 6)
+                        .padding(.top, 4)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-
-            Spacer(minLength: 0)
-
-            pulledSpine(match)
-                .offset(x: leaving ? 520 * leavingDirection : drag.width,
-                        y: drag.height * 0.12)
-                // Tilt follows the throw, so it pivots off the wrist.
-                .rotationEffect(.degrees(leaving ? 9 * leavingDirection : drag.width / 22))
-                .opacity(leaving ? 0 : 1)
-                .gesture(swipe)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 16)
 
             VStack(spacing: 0) {
-                CountUpText(target: match.matchPercent, duration: 1.1,
-                            font: PB.mono(54, .medium), color: SK.ink, grouping: false)
-                MonoLabel(text: "match", size: 10, tracking: 3, color: SK.faint)
-                    .padding(.top, 7)
-            }
-            .padding(.top, 30)
-            .id(match.id)   // re-runs the count-up for each pulled book
+                pulled(match)
+                    .padding(.top, 26)
 
-            VStack(spacing: 0) {
+                Group {
+                    if reduceMotion {
+                        Text("\(match.matchPercent)")
+                    } else {
+                        CountUpText(target: match.matchPercent, duration: 1.1,
+                                    font: .geistMono(54, .medium, relativeTo: .largeTitle),
+                                    color: Color.ink, grouping: false)
+                    }
+                }
+                .font(.geistMono(54, .medium, relativeTo: .largeTitle))
+                .tracking(-1.6)
+                .monospacedDigit()
+                .foregroundStyle(Color.ink)
+                .id(match.id)   // re-runs the count-up for each pulled book
+                .padding(.top, 28)
+                .accessibilityLabel("\(match.matchPercent) match")
+
+                Text("match").cw(.label).foregroundStyle(Color.muted)
+                    .accessibilityHidden(true)
+
                 Text(match.book.title)
-                    .font(PB.serif(27, .semibold))
-                    .foregroundStyle(SK.ink)
+                    .font(.geist(27, .semibold, relativeTo: .title))
+                    .tracking(-0.8)
+                    .foregroundStyle(Color.ink)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .padding(.horizontal, 26)
+                    .padding(.top, 20)
                 if !match.book.authorLine.isEmpty {
                     Text(match.book.authorLine)
-                        .font(.system(size: 13))
-                        .foregroundStyle(SK.sub)
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
                         .lineLimit(1)
-                        .padding(.top, 7)
+                        .padding(.top, 6)
                 }
                 if !match.book.categories.isEmpty {
-                    MonoLabel(text: match.book.categories.prefix(3).joined(separator: " · "),
-                              size: 9.5, tracking: 1.8, color: SK.faint)
-                        .padding(.top, 9)
+                    Text(match.book.categories.prefix(3).joined(separator: " · "))
+                        .cw(.label)
+                        .foregroundStyle(Color.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, 26)
+                        .padding(.top, 8)
                 }
             }
-            .padding(.horizontal, 26)
-            .padding(.top, 22)
 
             Spacer(minLength: 0)
 
@@ -142,116 +162,139 @@ struct JazyResultsDeck: View {
         }
     }
 
-    /// The spine, rotated out of the wall to cover-face. Its neighbours stay
-    /// edge-on — that is what makes swiping read as physical.
-    private func pulledSpine(_ match: VibeMatch) -> some View {
+    /// The cover out of the wall, between two spines that stay put — that is
+    /// what makes the throw feel physical.
+    private func pulled(_ match: VibeMatch) -> some View {
         HStack(alignment: .bottom, spacing: 12) {
-            Rectangle().fill(SK.spines[1])
+            JazySpine(colour: 1)
                 .frame(width: 22, height: 226)
-                .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 1.5))
                 .rotationEffect(.degrees(-7), anchor: .bottomLeading)
                 .opacity(0.8)
 
             ZStack {
-                // The last trace of the hard shadow: a faint accent offset, no blur.
-                Rectangle().fill(SK.accent.opacity(0.22))
-                    .frame(width: 154, height: 231)
-                    .offset(x: 7, y: 7)
-                cover(match)
-                    .frame(width: 154, height: 231)
-                    .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
+                let thrown = leavingId == match.id
+                BookCoverView(url: match.book.coverURL, width: 154, cornerRadius: CW.coverRadius,
+                              title: match.book.title,
+                              author: match.book.authorLine.isEmpty ? nil : match.book.authorLine,
+                              lifted: true)
+                    .offset(x: (thrown ? 520 * leavingDirection : drag.width) * motion,
+                            y: drag.height * 0.12 * motion)
+                    // Tilt follows the throw, so it pivots off the wrist.
+                    .rotationEffect(.degrees((thrown ? 9 * leavingDirection : drag.width / 22) * motion))
+                    .opacity(thrown ? 0 : 1)
+                    .id(match.id)
+                    .transition(.asymmetric(
+                        insertion: reduceMotion ? .opacity : .modifier(active: DealIn(active: true), identity: DealIn(active: false)),
+                        removal: .identity))
+                    .gesture(swipe)
+                    .accessibilityAction(named: "Slot back") { skip(direction: -1) }
+                    .accessibilityAction(named: "Pull next") { skip(direction: 1) }
             }
+            .frame(width: 154, height: 231)
 
-            Rectangle().fill(SK.spines[4])
+            JazySpine(colour: 4)
                 .frame(width: 28, height: 200)
-                .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 1.5))
                 .opacity(0.8)
         }
+        .frame(height: 238, alignment: .bottom)
     }
 
     private var pullActions: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(SK.ink.opacity(0.14)).frame(height: 1).padding(.horizontal, 26)
-
+        VStack(spacing: 16) {
             HStack {
-                MonoLabel(text: "← slot back", size: 9.5, tracking: 1.6, color: SK.faint)
+                Button("← slot back") { skip(direction: -1) }
+                    .foregroundStyle(drag.width < -Self.flickDistance * 0.6 ? Color.ink : Color.muted)
                 Spacer()
                 HStack(spacing: 5) {
                     ForEach(matches.indices, id: \.self) { i in
-                        Rectangle()
-                            .fill(i == index ? SK.accent : SK.ink.opacity(0.18))
+                        Capsule()
+                            .fill(i == index ? Color.ink : Color.line2)
                             .frame(width: i == index ? 18 : 4, height: 4)
                     }
                 }
+                .accessibilityElement()
+                .accessibilityLabel("Book \(index + 1) of \(matches.count)")
                 Spacer()
-                MonoLabel(text: "pull next →", size: 9.5, tracking: 1.6, color: SK.faint)
+                Button("pull next →") { skip(direction: 1) }
+                    .foregroundStyle(drag.width > Self.flickDistance * 0.6 ? Color.ink : Color.muted)
             }
-            .animation(.easeInOut(duration: 0.3), value: index)
-            .padding(.horizontal, 26)
-            .padding(.top, 15)
+            .buttonStyle(.plain)
+            .cw(.label)
+            .frame(minHeight: 44)
+            .padding(.top, 4)
+            .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+            .animation(.cwOut(), value: index)
 
             HStack(spacing: 10) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.35)) { expanded = true }
                 } label: {
                     HStack(spacing: 8) {
-                        MonoLabel(text: "Why it fits", size: 12, tracking: 1.4,
-                                  color: SK.panel, weight: .semibold)
+                        Text("Why it fits")
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(SK.panel)
                     }
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(SK.ink)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
 
-                Button { onClose() } label: {
+                Button(action: onClose) {
                     Image(systemName: "arrow.uturn.left")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(SK.ink)
+                        .font(.system(size: 17))
                         .frame(width: 52, height: 52)
-                        .overlay(Rectangle().strokeBorder(SK.ink.opacity(0.30), lineWidth: 1.5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(CWButtonStyle(kind: .line, icon: true))
                 .accessibilityLabel("Back to Ask Jazy")
             }
-            .padding(.horizontal, 26)
-            .padding(.top, 16)
-            .padding(.bottom, 8)
         }
+        .padding(.horizontal, 26)
+        .padding(.bottom, 8)
     }
 
     // MARK: - The end of the shelf
 
     private var exhausted: some View {
         VStack(spacing: 16) {
-            MonoLabel(text: "end of shelf", size: 10, tracking: 2.4, color: SK.faint)
-            Text("That was all \(matches.count). Another shelf?")
-                .font(PB.serif(24, .semibold))
-                .foregroundStyle(SK.ink)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 270)
-            Button(action: onClose) {
-                MonoLabel(text: "New label", size: 12, tracking: 1.4, color: SK.panel, weight: .semibold)
-                    .padding(.horizontal, 24)
-                    .frame(minHeight: 52)
+            // Every book thrown goes back on the shelf.
+            HStack(alignment: .bottom, spacing: 6) {
+                ForEach(0..<min(matches.count, Self.slots.count), id: \.self) { i in
+                    JazySpine(colour: i)
+                        .frame(width: Self.slots[i].w, height: Self.slots[i].h)
+                        .offset(y: standing ? 0 : 24 * motion)
+                        .opacity(standing ? 1 : 0)
+                        .animation(reduceMotion ? .easeInOut(duration: CW.d2)
+                                                : .cwOut(CW.d4).delay(Double(i) * 0.06), value: standing)
+                }
             }
-            .buttonStyle(BrutalButtonStyle(fill: SK.ink, shadowColor: SK.ink.opacity(0.78),
-                                           border: SK.ink, borderWidth: 2, offset: 4))
+            .frame(height: 96, alignment: .bottom)
+            .padding(.bottom, 8)
+
+            Text("end of shelf").cw(.label).foregroundStyle(Color.muted)
+            Text("That was all \(matches.count). Another shelf?")
+                .font(.geist(24, .semibold, relativeTo: .title2))
+                .tracking(-0.6)
+                .foregroundStyle(Color.ink)
+                .multilineTextAlignment(.center)
+            Button("New label", action: onClose)
+                .buttonStyle(CWButtonStyle(kind: .ink))
         }
+        .padding(.horizontal, 40)
+        .onAppear { standing = true }
     }
 
-    // MARK: - Swipe
+    private static let slots: [(w: CGFloat, h: CGFloat)] = [
+        (18, 84), (24, 96), (16, 72), (22, 90), (20, 80), (26, 92), (14, 76), (20, 88),
+    ]
+
+    // MARK: - Throw
 
     private var swipe: some Gesture {
         DragGesture()
             .onChanged { value in
-                guard !leaving else { return }
+                guard leavingId != current?.id else { return }
                 drag = value.translation
             }
             .onEnded { value in
-                guard !leaving else { return }
+                guard leavingId != current?.id else { return }
                 if abs(value.translation.width) > Self.flickDistance {
                     skip(direction: value.translation.width < 0 ? -1 : 1)
                 } else {
@@ -260,54 +303,44 @@ struct JazyResultsDeck: View {
             }
     }
 
-    /// Slot this one back and pull the next. `direction` is the way it was
-    /// thrown; the button throws left.
-    private func skip(direction: CGFloat = -1) {
-        guard !leaving, !done else { return }
+    /// Throw this card the way it was swiped (350 ms ease-in to ±520 pt),
+    /// then deal the next.
+    private func skip(direction: CGFloat) {
+        guard let current, leavingId != current.id else { return }
         leavingDirection = direction
-        withAnimation(.easeIn(duration: 0.35)) {
-            leaving = true
+        let d = reduceMotion ? CW.d2 : 0.35
+        withAnimation(reduceMotion ? .easeInOut(duration: d) : .easeIn(duration: d)) {
+            leavingId = current.id
             drag = .zero
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            index += 1
-            leaving = false
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + d) { advance() }
     }
 
-    @ViewBuilder private func cover(_ match: VibeMatch) -> some View {
-        if let raw = match.book.coverURL, let url = URL(string: raw) {
-            AsyncImage(url: url) { phase in
-                if let image = phase.image { image.resizable().scaledToFill() } else { coverFallback(match) }
-            }
-            .clipped()
-        } else {
-            coverFallback(match)
-        }
+    /// The next cover deals in from the right with 6° of tilt, 560 ms.
+    private func advance() {
+        withAnimation(reduceMotion ? .easeInOut(duration: CW.d2) : .cwOut(CW.d4)) { index += 1 }
     }
+}
 
-    private func coverFallback(_ match: VibeMatch) -> some View {
-        SK.coverGradient.overlay(alignment: .bottomLeading) {
-            Text(match.book.title)
-                .font(PB.serif(21, .semibold))
-                .foregroundStyle(.white.opacity(0.96))
-                .lineLimit(4)
-                .padding(.leading, 34)
-                .padding([.trailing, .bottom], 14)
-        }
-        .overlay(alignment: .leading) {
-            Rectangle().fill(.white.opacity(0.28)).frame(width: 1).offset(x: 24)
-        }
+private struct DealIn: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        content
+            .offset(x: active ? 90 : 0)
+            .rotationEffect(.degrees(active ? 6 : 0))
+            .opacity(active ? 0 : 1)
     }
 }
 
 // MARK: - 04 · The match
 
-/// The calm resolution. Deliberately built like `BreakdownScreen`: no boxes, no
-/// shadows, hairline splits, a mono score, a serif verdict, whitespace.
+/// The calm resolution: white surface, hairlines, no boxes. The left side is
+/// your ask, the right the book's own categories. Nothing pretends: an empty
+/// reason shows the fallback line, an empty caveat is left out.
 private struct JazyMatchSheet: View {
     let query: String
     let match: VibeMatch
+    let zoom: Namespace.ID
     let onBack: () -> Void
     let onOpen: () -> Void
     let onNext: () -> Void
@@ -315,176 +348,143 @@ private struct JazyMatchSheet: View {
     private var book: Book { match.book }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    MonoLabel(text: "04 / the match", size: 10, tracking: 2.2, color: SK.faint)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("04 / the match").cw(.label).foregroundStyle(Color.muted)
 
-                    header.padding(.top, 20)
+                header.padding(.top, 18)
 
-                    hairline.padding(.top, 30)
-                    askedVsIs
-                    hairline
+                askedVsIs.padding(.top, 26)
 
-                    section("Why it fits", body: match.matchReason.isEmpty
-                            ? "Jazy matched this on the shelf's own signals."
-                            : match.matchReason)
-                        .padding(.top, 30)
+                section("Why it fits", match.matchReason.isEmpty
+                        ? "Jazy matched this on the shelf's own signals."
+                        : match.matchReason)
+                    .padding(.top, 26)
 
-                    if !match.matchCaveat.isEmpty {
-                        section("What it isn't", body: match.matchCaveat, muted: true)
-                            .padding(.top, 26)
-                    }
-
-                    hairline.padding(.top, 28)
-                    MonoLabel(text: "Pulled from your vibe · not a bestseller list",
-                              size: 10, tracking: 1.4, color: SK.faint)
-                        .padding(.top, 14)
+                if !match.matchCaveat.isEmpty {
+                    section("What it isn't", match.matchCaveat, muted: true)
+                        .padding(.top, 26)
                 }
-                .padding(.horizontal, 26)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-            }
 
-            bottomBar
+                Text("Pulled from your vibe · not a bestseller list")
+                    .cw(.label)
+                    .foregroundStyle(Color.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 14)
+                    .overlay(alignment: .top) { hairline }
+                    .padding(.top, 26)
+            }
+            .padding(.horizontal, 26)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
         .overlay(alignment: .topTrailing) {
             Button(action: onBack) {
                 Image(systemName: "chevron.up")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(SK.sub)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.ink)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 16)
+            .padding(.trailing, 12)
             .accessibilityLabel("Back to the pull")
         }
     }
 
     private var hairline: some View {
-        Rectangle().fill(SK.ink.opacity(0.10)).frame(height: 1)
+        Rectangle().fill(Color.line).frame(height: 1)
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 18) {
-            cover
-                .frame(width: 62, height: 93)
-                // The one radius left in the feature — the same one BookCoverView uses.
-                .clipShape(RoundedRectangle(cornerRadius: 3))
-            VStack(alignment: .leading, spacing: 5) {
+        HStack(alignment: .top, spacing: 16) {
+            BookCoverView(url: book.coverURL, width: 64, cornerRadius: CW.coverRadius,
+                          title: book.title, author: book.authorLine.isEmpty ? nil : book.authorLine)
+                .matchedTransitionSource(id: match.id, in: zoom)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(book.title)
-                    .font(PB.serif(21, .medium))
-                    .foregroundStyle(SK.ink)
-                    .lineLimit(3)
+                    .font(.geist(21, .semibold, relativeTo: .title2))
+                    .tracking(-0.4)
+                    .foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !book.authorLine.isEmpty {
                     Text(book.authorLine)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(SK.sub)
-                        .lineLimit(2)
+                        .font(.geist(13, relativeTo: .footnote))
+                        .foregroundStyle(Color.muted)
                 }
             }
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 4) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 2) {
                 Text("\(match.matchPercent)")
-                    .font(PB.mono(34))
-                    .foregroundStyle(SK.ink)
-                MonoLabel(text: "match", size: 10.5, tracking: 1, color: SK.faint)
+                    .font(.geistMono(34, relativeTo: .largeTitle))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.ink)
+                Text("match").cw(.label).foregroundStyle(Color.muted)
             }
+            .accessibilityElement(children: .combine)
         }
     }
 
-    /// What you asked, against what the book actually is. Both sides are real:
-    /// the left is the query, the right is the book's own categories.
     private var askedVsIs: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                MonoLabel(text: "You asked", size: 11, tracking: 0.8, color: SK.faint)
-                Text(query)
-                    .font(PB.serifItalic(15))
-                    .foregroundStyle(SK.ink)
-                    .lineLimit(3)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 18)
-
-            Rectangle().fill(SK.ink.opacity(0.10)).frame(width: 1)
-
-            VStack(alignment: .leading, spacing: 8) {
-                MonoLabel(text: "What it is", size: 11, tracking: 0.8, color: SK.faint)
-                Text(book.categories.isEmpty ? "—" : book.categories.prefix(3).joined(separator: ", ").lowercased())
-                    .font(PB.serifItalic(15))
-                    .foregroundStyle(SK.ink)
-                    .lineLimit(3)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 18)
-            .padding(.leading, 22)
+            column("You asked", query)
+            Rectangle().fill(Color.line).frame(width: 1)
+            column("What it is", book.categories.isEmpty ? "—" : book.categories.prefix(3).joined(separator: ", ").lowercased())
+                .padding(.leading, 20)
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .overlay(alignment: .top) { hairline }
+        .overlay(alignment: .bottom) { hairline }
     }
 
-    private func section(_ eyebrow: String, body: String, muted: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            MonoLabel(text: eyebrow, size: 10, tracking: 2.2, color: SK.faint)
+    private func column(_ eyebrow: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(eyebrow).cw(.label).foregroundStyle(Color.muted)
+            Text(text)
+                .font(.geist(15, relativeTo: .subheadline))
+                .foregroundStyle(Color.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 18)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func section(_ eyebrow: String, _ body: String, muted: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(eyebrow).cw(.label).foregroundStyle(Color.muted)
             Text(body)
-                .font(PB.serif(17, .regular))
-                .foregroundStyle(muted ? SK.sub : SK.ink)
+                .font(.geist(17, relativeTo: .body))
+                .tracking(-0.1)
                 .lineSpacing(5)
+                .foregroundStyle(muted ? Color.ink2 : Color.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 0) {
-            hairline
-            HStack(spacing: 10) {
-                Button(action: onOpen) {
-                    HStack(spacing: 8) {
-                        MonoLabel(text: "Open book", size: 12, tracking: 1.4,
-                                  color: SK.panel, weight: .semibold)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(SK.panel)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(SK.ink)
+        HStack(spacing: 10) {
+            Button(action: onOpen) {
+                HStack(spacing: 8) {
+                    Text("Open book")
+                    Image(systemName: "arrow.right")
                 }
-                .buttonStyle(.plain)
-
-                Button(action: onNext) {
-                    Image(systemName: "arrow.right.to.line")
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(SK.ink)
-                        .frame(width: 52, height: 52)
-                        .overlay(Rectangle().strokeBorder(SK.ink.opacity(0.18), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Pull the next book")
+                .frame(maxWidth: .infinity, minHeight: 52)
             }
-            .padding(.horizontal, 26)
-            .padding(.top, 16)
-            .padding(.bottom, 8)
-        }
-    }
+            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
 
-    @ViewBuilder private var cover: some View {
-        if let raw = book.coverURL, let url = URL(string: raw) {
-            AsyncImage(url: url) { phase in
-                if let image = phase.image { image.resizable().scaledToFill() } else { fallback }
+            Button(action: onNext) {
+                Image(systemName: "arrow.right.to.line")
+                    .font(.system(size: 17))
+                    .frame(width: 52, height: 52)
             }
-            .clipped()
-        } else {
-            fallback
+            .buttonStyle(CWButtonStyle(kind: .line, icon: true))
+            .accessibilityLabel("Pull the next book")
         }
-    }
-
-    private var fallback: some View {
-        SK.coverGradient.overlay(alignment: .bottomLeading) {
-            Text(book.title)
-                .font(PB.serif(9.5, .semibold))
-                .foregroundStyle(.white.opacity(0.96))
-                .lineLimit(3)
-                .padding(.leading, 14)
-                .padding([.trailing, .bottom], 6)
-        }
+        .padding(.horizontal, 26)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .background(Color.surface)
+        .overlay(alignment: .top) { hairline }
     }
 }

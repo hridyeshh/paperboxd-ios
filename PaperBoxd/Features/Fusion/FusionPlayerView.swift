@@ -1,351 +1,254 @@
-import Combine
 import SwiftUI
 
-// The Fusion story player, the Explore page it ends on, and the share card.
-// Playback mirrors WrappedStoryPlayer: tap right/left, hold to pause.
+// The Fusion story in the shared `StoryPlayer`, the Explore lists it ends on
+// (AppFusion 15) and the share card (16).
 
 struct FusionStoryPlayer: View {
     let story: FusionStory
     let actions: FusionActions
+    var start = 0
+    /// Something over the story (the chat) holds it.
+    var isPaused = false
     let onClose: () -> Void
 
-    @State private var index = 0
-    @State private var progress: Double = 0
-    @State private var isPaused = false
-    @State private var didHold = false
-    @State private var holdTask: Task<Void, Never>?
-    @State private var isFinished = false
+    @StateObject private var fusions = FusionsModel()
     @State private var showShare = false
-
-    private let chapterDuration: Double = 6.2
-    private let tick: Double = 0.06
-    private let timer = Timer.publish(every: 0.06, on: .main, in: .common).autoconnect()
-
-    private var chapters: [FusionChapter] { FusionChapter.all(for: story) }
-    private var chapter: FusionChapter { chapters[min(index, chapters.count - 1)] }
-    private var fg: Color { chapter.isDark ? FZ.bg : FZ.ink }
-
-    /// Pages share and skip through the player; the rest comes from the root.
-    private var pageActions: FusionActions {
-        var a = actions
-        a.share = { showShare = true }
-        a.next = { go(1) }
-        return a
-    }
+    @State private var showFuse = false
 
     var body: some View {
-        GeometryReader { geo in
-            let scale = geo.size.width / FZ.designWidth
-
-            ZStack(alignment: .top) {
-                chapter.content(story, index + 1, chapters.count, pageActions)
-                    .frame(width: FZ.designWidth, height: geo.size.height / scale)
-                    .scaleEffect(scale, anchor: .topLeading)
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                    .id(chapter.id)
-                    .clipped()
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in beginHold() }
-                            .onEnded { v in endHold(at: v.location.x, width: geo.size.width) }
-                    )
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
+        let chapters = FusionChapter.all(for: story)
+        StoryPlayer(count: chapters.count, label: "Fusion · \(story.me.first) × \(story.them.first)", name: "Fusion",
+                    start: start, isPaused: isPaused || showShare || showFuse, shareTitle: "Share our card",
+                    ground: { chapters[$0].ground },
+                    holds: { chapters[$0].holds },
+                    shareable: { chapters[$0].shareable },
+                    onShare: { _ in showShare = true }, onClose: onClose) { i, nav in
+            chapters[i].content(story, pageActions(nav))
         }
-        .ignoresSafeArea()
-        // Chrome sits in the safe area by layout. Reading the window's insets
-        // during body instead caused an AttributeGraph cycle that froze the
-        // player on its first page.
-        .overlay { chrome }
-        .onReceive(timer) { _ in
-            guard !isPaused, !showShare, !isFinished else { return }
-            progress += tick / chapterDuration
-            if progress >= 1 { go(1) }
-        }
-        .sheet(isPresented: $showShare) {
-            FusionShareSheet(story: story)
-                .presentationDetents([.large])
-                .presentationBackground(FZ.ink)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Next page") { go(1) }
-        .accessibilityAction(named: "Previous page") { go(-1) }
-        .accessibilityAction(named: isPaused ? "Resume" : "Pause") { isPaused.toggle() }
-        .accessibilityAction(named: "Close") { onClose() }
+        .sheet(isPresented: $showShare) { FusionShareSheet(story: story) }
+        .sheet(isPresented: $showFuse) { FusionCreateSheet(model: fusions) }
     }
 
-    private var chrome: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 3) {
-                ForEach(Array(chapters.enumerated()), id: \.element.id) { i, _ in
-                    GeometryReader { bar in
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(fg.opacity(chapter.isDark ? 0.24 : 0.16))
-                            Rectangle().fill(fg).frame(width: bar.size.width * (i < index ? 1 : i == index ? progress : 0))
-                        }
-                    }
-                    .frame(height: 2)
-                }
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(fg)
-                        .padding(.leading, 10)
-                        .frame(height: 28)
-                }
-                .accessibilityLabel("Close Fusion")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-
-            Spacer()
-
-            if isPaused && !showShare {
-                HStack(spacing: 5) {
-                    Rectangle().frame(width: 5, height: 22)
-                    Rectangle().frame(width: 5, height: 22)
-                }
-                .foregroundStyle(fg.opacity(0.85))
-                .allowsHitTesting(false)
-                Spacer()
-            }
-
-            Button { showShare = true } label: {
-                Text("SHARE THIS")
-                    .font(FZ.medium(10)).tracking(1.4)
-                    .foregroundStyle(fg)
-                    .padding(.horizontal, 18).padding(.vertical, 11)
-                    .background(chapter.isDark ? FZ.bg.opacity(0.1) : FZ.ink.opacity(0.05))
-                    .overlay(Rectangle().stroke(chapter.isDark ? FZ.bg.opacity(0.4) : FZ.ink.opacity(0.34), lineWidth: 1))
-            }
-            .padding(.bottom, 14)
-        }
-    }
-
-    private func go(_ d: Int) {
-        let next = index + d
-        if next < 0 { progress = 0; return }
-        if next >= chapters.count { isFinished = true; progress = 1; return }
-        index = next
-        progress = 0
-    }
-
-    private func beginHold() {
-        guard holdTask == nil else { return }
-        holdTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.22))
-            guard !Task.isCancelled else { return }
-            didHold = true
-            isPaused = true
-        }
-    }
-
-    private func endHold(at x: CGFloat, width: CGFloat) {
-        holdTask?.cancel()
-        holdTask = nil
-        if didHold { didHold = false; isPaused = false; return }
-        go(x < width * 0.32 ? -1 : 1)
+    /// Pages share, skip and fuse again through the player; the rest comes from the root.
+    private func pageActions(_ nav: StoryNav) -> FusionActions {
+        var a = actions
+        a.share = { showShare = true }
+        a.next = nav.next
+        a.fuseAnother = { showFuse = true }
+        return a
     }
 }
 
-// MARK: - Explore
+// MARK: - Explore (15)
 
 struct FusionExploreView: View {
     let story: FusionStory
     let actions: FusionActions
-    let onClose: () -> Void
+    let onBack: () -> Void
 
     @State private var tab = 0
+    @State private var added: Set<String> = []
     @State private var showShare = false
 
-    private var tabs: [String] { ["For both", "For you", "For \(story.them.first)"] }
-    private var rows: [FusionBook] { [story.both, story.forYou, story.forThem][tab] }
+    private var rows: [FusionBook] { [story.forYou, story.both, story.forThem][tab] }
 
     var body: some View {
-        ZStack {
-            FZ.bg.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 0) {
+        NavigationStack {
+            ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 8) {
-                        FZMonogram(initial: story.me.initial, size: 28, accent: true)
-                        FZMonogram(initial: story.them.initial, size: 28)
-                        Spacer()
-                        FZNum(text: "\(story.score)%", size: 26, color: FZ.accent)
-                        Button(action: onClose) {
-                            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(FZ.ink)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            CWChip(title: "For you", isOn: tab == 0) { tab = 0 }
+                            CWChip(title: "For both", isOn: tab == 1) { tab = 1 }
+                            CWChip(title: "For \(story.them.first)", isOn: tab == 2) { tab = 2 }
                         }
-                        .padding(.leading, 12)
-                        .accessibilityLabel("Close Fusion")
+                        .padding(.horizontal, CW.gutter)
                     }
-                    PBRise(delay: 0.14) { FZHeading(text: "Your Fusion", size: 32) }.padding(.top, 14)
-                    HStack(spacing: 6) {
-                        ForEach(Array(tabs.enumerated()), id: \.offset) { i, t in
-                            Button { tab = i } label: {
-                                Text(t.uppercased())
-                                    .font(FZ.medium(9.5)).tracking(0.95)
-                                    .foregroundStyle(i == tab ? FZ.bg : FZ.ink)
-                                    .padding(.horizontal, 12).padding(.vertical, 9)
-                                    .background(i == tab ? FZ.ink : .clear)
-                                    .overlay(Rectangle().stroke(FZ.ink, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.top, 18)
-                }
-                .padding(.horizontal, 30)
+                    .padding(.bottom, 8)
+                    .sensoryFeedback(.selection, trigger: tab)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if rows.isEmpty {
-                            FZBody(text: "Nothing here yet. Rate a few more books and this fills in.", size: 13.5)
-                                .padding(.top, 14)
-                        }
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, b in
-                            Rectangle().fill(FZ.line).frame(height: 1)
-                            HStack(alignment: .center, spacing: 13) {
-                                FZNum(text: .fzIndex(i + 1), size: 11, color: FZ.grey).frame(width: 20, alignment: .leading)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    FZHeading(text: b.title, size: 19)
-                                    FZLabel(text: b.author, size: 9)
-                                }
-                                Spacer(minLength: 8)
-                                VStack(alignment: .trailing, spacing: 8) {
-                                    if let m = b.match { FZLabel(text: m, size: 8.5, color: m == "Wildcard" ? FZ.ink : FZ.accent) }
-                                    FZPill(title: "+ TBR", compact: true, fullWidth: false) { actions.addToTBR([b]) }
-                                }
-                            }
-                            .padding(.vertical, 14)
-                        }
-                        Rectangle().fill(FZ.line).frame(height: 1)
-                        FZBody(text: "Rebuilt when either of you rates something new.", size: 12.5).padding(.top, 14)
+                    if rows.isEmpty {
+                        Text("Nothing here yet. Rate a few more books and this fills in.")
+                            .cw(.callout).foregroundStyle(Color.muted)
+                            .padding(.horizontal, CW.gutter).padding(.top, 14)
                     }
-                    .padding(.horizontal, 30)
-                }
-                .padding(.top, 22)
-
-                VStack(spacing: 0) {
-                    Rectangle().fill(FZ.line).frame(height: 1)
-                    FZPill(title: "Share this Fusion", solid: true) { showShare = true }
-                        .padding(.horizontal, 30)
-                        .padding(.top, 16)
+                    ForEach(rows) { row($0) }
+                    Text("Rebuilt when either of you rates something new.")
+                        .cw(.footnote).foregroundStyle(Color.muted)
+                        .padding(.horizontal, CW.gutter).padding(.top, 14).padding(.bottom, 24)
                 }
             }
-            .padding(.top, 20)
-            .padding(.bottom, 12)
+            .background(Color.paper)
+            .navigationTitle("Your Fusion")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onBack) { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("Back to the story")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showShare = true } label: { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel("Share this Fusion")
+                }
+            }
         }
-        .sheet(isPresented: $showShare) {
-            FusionShareSheet(story: story)
-                .presentationDetents([.large])
-                .presentationBackground(FZ.ink)
+        .tint(Color.ink)
+        .sheet(isPresented: $showShare) { FusionShareSheet(story: story) }
+    }
+
+    private func row(_ b: FusionBook) -> some View {
+        HStack(spacing: 14) {
+            BookCoverView(url: b.coverURL, width: CW.coverS, cornerRadius: CW.coverRadius, title: b.title, author: b.author)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(b.title).font(.geist(16, .semibold, relativeTo: .headline)).tracking(-0.16)
+                    .foregroundStyle(Color.ink).lineLimit(1)
+                Text([b.author, who(b)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .cw(.footnote).foregroundStyle(Color.muted).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if added.contains(b.id) {
+                Button("✓ Added") {}.buttonStyle(CWButtonStyle(kind: .soft, size: .sm)).disabled(true)
+            } else {
+                Button("+ TBR") {
+                    added.insert(b.id)
+                    actions.addToTBR([b])
+                }
+                .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
+                .accessibilityLabel("Add \(b.title) to your TBR")
+            }
+        }
+        .padding(.horizontal, CW.gutter)
+        .padding(.vertical, 10)
+    }
+
+    private func who(_ b: FusionBook) -> String {
+        switch tab {
+        case 0: return b.them.map { "\(story.them.first) gave it \($0)" } ?? "\(story.them.first) loved it"
+        case 2: return b.you.map { "you gave it \($0)" } ?? "you loved it"
+        default: return b.match ?? "for both"
         }
     }
 }
 
-// MARK: - Share card
+// MARK: - Share card (16)
 
-/// The artifact: ink ground, the two names overprinted, the number at full
-/// width. Designed at 300×534 and scaled. Only counts and first names — no
-/// ratings or titles leave the app on it.
+/// The duo card (board F7): two inks, the duo name and the score on paper.
+/// No titles, ratings or notes leave the app on it, by design.
 struct FusionShareCard: View {
     let story: FusionStory
-    var width: CGFloat = 300
+    var meImage: UIImage? = nil
+    var themImage: UIImage? = nil
+
+    static let size = CGSize(width: 402, height: 715)
 
     var body: some View {
-        let k = width / 300
+        let g = StoryGround.paper
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("PaperBoxd").font(FZ.script(21 * k)).foregroundStyle(FZ.bg)
+            HStack {
+                Text("Paperboxd Fusion")
                 Spacer()
-                Text("FUSION").font(FZ.medium(9 * k)).tracking(2 * k).foregroundStyle(FZ.bg.opacity(0.6))
+                Text(Date().formatted(.dateTime.month(.abbreviated).year()))
             }
-            Rectangle().fill(FZ.bg.opacity(0.24)).frame(height: 1).padding(.top, 12 * k)
-            VStack(alignment: .leading, spacing: -6 * k) {
-                Text(story.me.first.uppercased()).font(FZ.heading(30 * k)).tracking(-1 * k).foregroundStyle(FZ.accent)
-                Text(story.them.first.uppercased()).font(FZ.heading(30 * k)).tracking(-1 * k).foregroundStyle(FZ.bg)
-                    .padding(.leading, 13 * k)
+            .storyKicker(1)
+            Rectangle().frame(height: 1).opacity(0.3).padding(.top, 10)
+            Overprint(score: story.score, diameter: 200, me: story.me, them: story.them,
+                      meImage: meImage, themImage: themImage, meet: false, face: 44, ring: g.bg)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 34)
+            Text("\(story.me.first) × \(story.them.first)").storyBold(24).padding(.top, 34)
+            Text("\(StoryMath.duoName(story.score)).").storyDisplay(72, leading: 0.9).padding(.top, 8)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("\(story.score)%").font(.geist(64, .black)).tracking(-3.5).fixedSize()
+                Text(StoryMath.brand(story.scoreLine)).font(.geist(17, .medium)).lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.top, 26 * k)
+            .padding(.top, 18)
             Spacer(minLength: 0)
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("\(story.score)").font(FZ.heading(128 * k)).tracking(-7 * k).foregroundStyle(FZ.bg)
-                Text("%").font(FZ.heading(42 * k)).foregroundStyle(FZ.accent)
-            }
-            Text("TASTE FUSION").font(FZ.medium(11 * k)).tracking(2.8 * k).foregroundStyle(FZ.bg.opacity(0.72)).padding(.top, 4 * k)
-            Rectangle().fill(FZ.bg.opacity(0.24)).frame(height: 1).padding(.top, 18 * k)
-            ForEach([(story.lovedCount, "shared favourites"), (story.sharedAuthors.count, "shared authors"), (story.waitingCount, "books discovered")], id: \.1) { n, l in
-                HStack(alignment: .firstTextBaseline, spacing: 12 * k) {
-                    Text("\(n)").font(FZ.heading(20 * k)).monospacedDigit().foregroundStyle(FZ.bg).frame(width: 30 * k, alignment: .leading)
-                    Text(l).font(FZ.body(12.5 * k)).foregroundStyle(FZ.bg.opacity(0.74))
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, 9 * k)
-                .overlay(alignment: .bottom) { Rectangle().fill(FZ.bg.opacity(0.12)).frame(height: 1) }
-            }
-            HStack(alignment: .bottom) {
-                Text("Two tastes.\nOne discovery.").font(FZ.heading(17 * k)).foregroundStyle(FZ.bg)
-                    .fixedSize(horizontal: true, vertical: true)
+            Rectangle().frame(height: 1).opacity(0.3)
+            HStack {
+                Text("Fuse with me on Paperboxd").font(.geist(15, .bold))
                 Spacer()
-                Text("CREATE YOUR\nFUSION ON\nPAPERBOXD").font(FZ.medium(8 * k)).tracking(1.1 * k)
-                    .multilineTextAlignment(.trailing).foregroundStyle(FZ.bg.opacity(0.56))
-                    .fixedSize(horizontal: true, vertical: true)
+                StoryMark(width: 28)
             }
-            .padding(.top, 22 * k)
+            .padding(.top, 14)
         }
-        .padding(.horizontal, 26 * k)
-        .padding(.vertical, 28 * k)
-        .frame(width: width, height: 534 * k)
-        .background(FZ.ink)
+        .padding(30)
+        .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+        .background(g.bg)
+        .foregroundStyle(g.fg)
+        .environment(\.colorScheme, .light)
+        .environment(\.storyStill, true)
+        .dynamicTypeSize(.large)
     }
 }
 
 struct FusionShareSheet: View {
     let story: FusionStory
+    @Environment(\.dismiss) private var dismiss
+    @State private var rendered: UIImage?
+    @State private var drawing = true
     @State private var showSend = false
+    @State private var showSystemShare = false
+    @State private var toast: String?
 
     var body: some View {
-        VStack(spacing: 18) {
-            Capsule().fill(FZ.bg.opacity(0.3)).frame(width: 40, height: 3.5).padding(.top, 14)
-            FusionShareCard(story: story, width: 250)
-                .environment(\.wrappedStill, true)
-                .shadow(color: .black.opacity(0.5), radius: 22, y: 18)
-            FZLabel(text: "No ratings, titles or notes are on the card", size: 9, color: FZ.bg.opacity(0.5))
-            Button { showSend = true } label: {
-                Text("SEND ON PAPERBOXD")
-                    .font(FZ.medium(11)).tracking(1.1)
-                    .foregroundStyle(FZ.ink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(FZ.bg)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 26)
-            if let image = renderedCard {
-                ShareLink(item: image, preview: SharePreview("Our PaperBoxd Fusion", image: image)) {
-                    Text("SHARE CARD")
-                        .font(FZ.medium(11)).tracking(1.1)
-                        .foregroundStyle(FZ.ink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(FZ.bg)
+        VStack(spacing: 0) {
+            BookSheetHeader(title: "Share our card") { dismiss() }
+            ScrollView {
+                VStack(spacing: 0) {
+                    preview
+                    Text("No ratings, titles or notes are on the card")
+                        .cw(.footnote).foregroundStyle(Color.muted).multilineTextAlignment(.center)
+                        .padding(.top, 12)
+                    VStack(spacing: 10) {
+                        Button { showSend = true } label: { Label("Send on Paperboxd", systemImage: "paperplane") }
+                            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+                        Button { showSystemShare = true } label: { Label("Share this", systemImage: "square.and.arrow.up") }
+                            .buttonStyle(CWButtonStyle(kind: .line, fullWidth: true))
+                            .disabled(rendered == nil)
+                    }
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 10)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 26)
             }
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(FZ.ink)
+        .cwToast($toast)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color.surface)
+        .task {
+            async let me = ShareService.loadImage(story.me.avatarURL)
+            async let them = ShareService.loadImage(story.them.avatarURL)
+            let card = FusionShareCard(story: story, meImage: await me, themImage: await them)
+            rendered = ShareService.render(card, baseSize: FusionShareCard.size, scale: 1080 / FusionShareCard.size.width)
+            drawing = false
+        }
         .sheet(isPresented: $showSend) {
-            SendSheetView(attachment: AttachmentRef(kind: AttachKind.fusion, refID: story.id))
+            SendSheetView(attachment: AttachmentRef(kind: AttachKind.fusion, refID: story.id), onSent: { toast = "Sent" })
+        }
+        .sheet(isPresented: $showSystemShare) {
+            if let rendered { SystemShareSheet(items: [rendered]) }
         }
     }
 
-    private var renderedCard: Image? {
-        let renderer = ImageRenderer(content: FusionShareCard(story: story, width: 360).environment(\.wrappedStill, true))
-        renderer.scale = 3
-        guard let ui = renderer.uiImage else { return nil }
-        return Image(uiImage: ui)
+    private var preview: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return ZStack {
+            if let rendered {
+                Image(uiImage: rendered).resizable().scaledToFit()
+                    .clipShape(shape)
+                    .coverShadow(lifted: true)
+                    .accessibilityLabel("Fusion card, \(story.score)% with \(story.them.first)")
+            } else if drawing {
+                PBSpinner()
+            } else {
+                Text("Could not draw the card.").cw(.footnote).foregroundStyle(Color.muted)
+            }
+        }
+        .frame(width: 220, height: 220 * FusionShareCard.size.height / FusionShareCard.size.width)
+        .padding(.top, 4)
     }
 }
 
@@ -355,10 +258,10 @@ struct FusionShareSheet: View {
 }
 
 #Preview("Fusion — explore") {
-    FusionExploreView(story: PreviewData.fusionStory, actions: FusionActions(), onClose: {})
+    FusionExploreView(story: PreviewData.fusionStory, actions: FusionActions(), onBack: {})
 }
 
 #Preview("Fusion — share card") {
-    FusionShareCard(story: PreviewData.fusionStory).environment(\.wrappedStill, true)
+    FusionShareCard(story: PreviewData.fusionStory)
 }
 #endif

@@ -1,7 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Imports a Goodreads library export (CSV) into the reader's bookshelf.
+/// Imports a Goodreads library export (CSV) into the reader's bookshelf
+/// (AppSettings 04–06): a large sheet with the steps, a real count while it
+/// runs (locked against swipes), then the summary.
 ///
 /// Mirrors the web app's `/api/import/goodreads` flow, but runs natively:
 /// parse the CSV → for each row search our catalogue (ISBN first, then
@@ -12,6 +14,7 @@ import UniformTypeIdentifiers
 /// Export a CSV from Goodreads: goodreads.com/review/import → "Export Library".
 struct GoodreadsImportView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
 
     @State private var phase: Phase = .idle
     @State private var showPicker = false
@@ -23,19 +26,34 @@ struct GoodreadsImportView: View {
         case finished(imported: Int, skipped: Int, total: Int)
     }
 
+    private var isImporting: Bool {
+        if case .importing = phase { return true }
+        return false
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            switch phase {
-            case .idle:            idleView
-            case .importing(let done, let total): importingView(done: done, total: total)
-            case .finished(let imported, let skipped, let total):
-                finishedView(imported: imported, skipped: skipped, total: total)
+            header
+            ScrollView {
+                Group {
+                    switch phase {
+                    case .idle:            idleView
+                    case .importing(let done, let total): importingView(done: done, total: total)
+                    case .finished(let imported, let skipped, let total):
+                        finishedView(imported: imported, skipped: skipped, total: total)
+                    }
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.bottom, 24)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color("Background").ignoresSafeArea())
-        .navigationTitle("Import from Goodreads")
-        .navigationBarTitleDisplayMode(.inline)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .interactiveDismissDisabled(isImporting)
+        .animation(.cwInOut(CW.d2), value: phase)
+        .sensoryFeedback(trigger: phase) { _, new in
+            if case .finished = new { return .success }
+            return nil
+        }
         .fileImporter(
             isPresented: $showPicker,
             allowedContentTypes: [.commaSeparatedText, .plainText, .data],
@@ -57,113 +75,135 @@ struct GoodreadsImportView: View {
         }
     }
 
-    // MARK: - Idle
+    // MARK: - Header
+
+    private var header: some View {
+        HStack {
+            Group {
+                if case .finished(let imported, _, _) = phase {
+                    Text(imported > 0 ? "Import complete" : "Nothing to add")
+                } else {
+                    Text("Import from Goodreads")
+                }
+            }
+            .cw(.title3)
+            .foregroundStyle(Color.ink)
+            .accessibilityAddTraits(.isHeader)
+            Spacer()
+            switch phase {
+            case .idle:
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.ink)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            case .importing:
+                EmptyView()
+            case .finished:
+                Button("Done") { dismiss() }.buttonStyle(CWButtonStyle(kind: .ink, size: .sm))
+            }
+        }
+        .frame(minHeight: 44)
+        .padding(.leading, CW.gutter)
+        .padding(.trailing, phase == .idle ? 8 : CW.gutter)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - 04 Start
 
     private var idleView: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Image(systemName: "square.and.arrow.down")
-                .font(.system(size: 34, weight: .regular))
-                .foregroundStyle(Color("Accent"))
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Bring your Goodreads shelf").cw(.title2).foregroundStyle(Color.ink)
 
-            Text("Bring your Goodreads shelf")
-                .font(PB.serif(24))
-                .foregroundStyle(Color("TextPrimary"))
+            VStack(alignment: .leading, spacing: 10) {
+                Text("On Goodreads, open **My Books → Import and export → Export Library**, then choose the CSV file here.")
+                Text("We match each book to our catalogue and add it to your shelf with the right status.")
+            }
+            .cw(.callout)
+            .foregroundStyle(Color.ink2)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
 
-            Text("On Goodreads, open **My Books → Import and export → Export Library**, then choose the CSV file here. We match each book to our catalogue and add it to your shelf with the right status.")
-                .font(.system(size: 15))
-                .foregroundStyle(Color("TextSecondary"))
-                .lineSpacing(3)
-
-            Eyebrow(text: "Read · Currently reading · To-read are all kept")
-                .padding(.top, 4)
-
-            Spacer()
+            StatusPill(text: "Read · Currently reading · To-read are all kept")
 
             Button { showPicker = true } label: {
-                Text("Choose CSV file")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .foregroundStyle(Color("Background"))
-                    .background(Color("TextPrimary"))
-                    .clipShape(Capsule())
+                Label("Choose CSV file", systemImage: "square.and.arrow.up")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
         }
-        .padding(24)
+        .padding(.top, 4)
     }
 
-    // MARK: - Importing
+    // MARK: - 05 Importing
 
     private func importingView(done: Int, total: Int) -> some View {
-        VStack(spacing: 18) {
-            Spacer()
-            PBSpinner()
-                .scaleEffect(1.2)
-            Text("Importing your books")
-                .font(PB.serif(20))
-                .foregroundStyle(Color("TextPrimary"))
-            Text("\(done) / \(total)")
-                .font(PB.mono(13))
-                .foregroundStyle(Color("TextSecondary"))
-            Text("Keep this screen open")
-                .font(.system(size: 12))
-                .foregroundStyle(Color("TextSecondary").opacity(0.7))
-            Spacer()
+        VStack(spacing: 14) {
+            BookLoader(width: 52)
+            Text("Importing your books").cw(.title2).foregroundStyle(Color.ink)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text("\(done)")
+                    .font(.geistMono(44, .semibold, relativeTo: .largeTitle))
+                    .tracking(-1.76)
+                    .foregroundStyle(Color.ink)
+                Text(" / \(total)")
+                    .font(.geistMono(22, .semibold, relativeTo: .title2))
+                    .foregroundStyle(Color.muted)
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(done) of \(total) books")
+            ProgressView(value: Double(done), total: Double(max(total, 1)))
+                .tint(Color.ink)
+            Text("Keep this screen open").cw(.footnote).foregroundStyle(Color.muted)
         }
-        .padding(24)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 24)
     }
 
-    // MARK: - Finished
+    // MARK: - 06 Summary
 
     private func finishedView(imported: Int, skipped: Int, total: Int) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Image(systemName: "checkmark.seal")
-                .font(.system(size: 34))
-                .foregroundStyle(Color("Accent"))
-
-            Text(imported > 0 ? "Import complete" : "Nothing to add")
-                .font(PB.serif(24))
-                .foregroundStyle(Color("TextPrimary"))
-
+        VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 0) {
-                resultRow(label: "Added to shelf", value: imported)
-                Divider().overlay(Color("Border"))
-                resultRow(label: "Skipped (no match)", value: skipped)
-                Divider().overlay(Color("Border"))
                 resultRow(label: "Total in file", value: total)
+                Rectangle().fill(Color.line).frame(height: 1)
+                resultRow(label: "Added to shelf", value: imported)
+                Rectangle().fill(Color.line).frame(height: 1)
+                resultRow(label: "Skipped (no match)", value: skipped)
             }
+            .background(Color.surface, in: RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: CW.cardRadius, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
 
             if skipped > 0 {
                 Text("Skipped books weren't found in our catalogue. You can add those by searching for them directly.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color("TextSecondary"))
-                    .lineSpacing(2)
+                    .cw(.footnote)
+                    .foregroundStyle(Color.muted)
             }
 
-            Spacer()
-
-            Button { phase = .idle } label: {
-                Text("Import another file")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .foregroundStyle(Color("TextPrimary"))
-                    .overlay(Capsule().strokeBorder(Color("Border"), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
+            Button("Import another file") { phase = .idle }
+                .buttonStyle(CWButtonStyle(kind: .line, fullWidth: true))
         }
-        .padding(24)
+        .padding(.top, 4)
     }
 
     private func resultRow(label: String, value: Int) -> some View {
         HStack {
-            Text(label)
-                .font(.system(size: 15))
-                .foregroundStyle(Color("TextPrimary"))
+            Text(label).cw(.callout).foregroundStyle(Color.ink)
             Spacer()
             Text("\(value)")
-                .font(PB.serif(20))
-                .foregroundStyle(Color("TextPrimary"))
+                .font(.geistMono(15, .semibold, relativeTo: .callout))
+                .monospacedDigit()
+                .foregroundStyle(Color.ink)
         }
+        .padding(.horizontal, 16)
         .padding(.vertical, 14)
     }
 

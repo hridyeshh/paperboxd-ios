@@ -3,285 +3,150 @@ import SwiftUI
 
 // MARK: - Aha loading
 
+/// AppOnboarding 04: the cat loop in ink on paper while the first match is
+/// found; the caption steps once a second. Held at least 3 s by the model.
 struct AhaLoadingView: View {
-    let genres: [String]
     @State private var stage = 0
-    @State private var progress: CGFloat = 0.06
-
+    private let captions = ["Reading your taste", "Checking the shelves", "Picking the one"]
     private let timer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
-    private var steps: [(title: String, detail: String?)] {
-        [
-            ("Reading your taste", genres.isEmpty ? nil : genres.joined(separator: " · ")),
-            ("Checking the shelves", nil),
-            ("Picking the one", nil),
-        ]
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer(minLength: 24)
+            Text("Almost there").cw(.label).foregroundStyle(Color.muted)
+            CatAnimationView(asset: "CatPlayFrames")
+                .frame(width: 240, height: 160)
+            Text("Finding your\nfirst book…").cw(.title1).foregroundStyle(Color.ink)
+            Text("Matching your picks against the shelves.").cw(.callout).foregroundStyle(Color.muted)
+            LoadingDots().padding(.top, 8)
+            Text(captions[stage])
+                .cw(.label)
+                .foregroundStyle(Color.muted)
+                .id(stage)
+                .transition(.opacity)
+            Spacer(minLength: 24)
+            Text("Hang tight").cw(.label).foregroundStyle(Color.muted)
+                .padding(.bottom, 20)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .onReceive(timer) { _ in
+            withAnimation(.cwOut(CW.d3)) { stage = min(stage + 1, captions.count - 1) }
+        }
     }
+}
+
+/// Three 5 pt ink dots breathing .14 → .55, 0.96 s, 0.16 s apart (`a-dots`).
+/// Reduced motion: still at .4.
+private struct LoadingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text("ALMOST THERE")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .kerning(2)
-                .foregroundStyle(BK.muted)
-                .padding(.top, 28)
-
-            CatAnimationView(asset: "CatPlayFrames")
-                .aspectRatio(1.5, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 14)
-
-            Text("Finding your\nfirst book…")
-                .font(.system(size: 28, weight: .bold, design: .serif))
-                .foregroundStyle(BK.ink)
-                .multilineTextAlignment(.center)
-                .padding(.top, 16)
-
-            Text("Matching your picks against the shelves.")
-                .font(.system(size: 14))
-                .foregroundStyle(BK.muted)
-                .padding(.top, 8)
-
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(steps.indices, id: \.self) { i in
-                    stepRow(i)
-                }
-            }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BK.card)
-            .overlay(Rectangle().stroke(BK.ink, lineWidth: 2))
-            .background(Rectangle().fill(BK.ink).offset(x: 4, y: 4))
-            .padding(.top, 22)
-
-            Spacer(minLength: 16)
-
-            GeometryReader { geo in
-                Rectangle().fill(BK.ink).frame(width: geo.size.width * progress)
-            }
-            .frame(height: 10)
-            .padding(2)
-            .background(BK.card)
-            .overlay(Rectangle().stroke(BK.ink, lineWidth: 2))
-
-            Text("HANG TIGHT")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .kerning(1.6)
-                .foregroundStyle(BK.muted)
-                .padding(.top, 8)
-        }
-        .padding(.horizontal, 26)
-        .padding(.bottom, 28)
-        .onReceive(timer) { _ in
-            withAnimation(.easeInOut(duration: 0.3)) { stage = min(stage + 1, steps.count - 1) }
-        }
-        .onAppear {
-            withAnimation(.easeOut(duration: 3.0)) { progress = 0.92 }
-        }
-    }
-
-    @ViewBuilder
-    private func stepRow(_ i: Int) -> some View {
-        let step = steps[i]
-        HStack(alignment: .top, spacing: 12) {
-            Group {
-                if i < stage {
-                    Circle().fill(BK.ink)
-                        .overlay(Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy)).foregroundStyle(.white))
-                } else if i == stage {
-                    Circle().strokeBorder(BK.ink, lineWidth: 2)
-                        .overlay(Circle().fill(BK.crimson).frame(width: 8, height: 8))
-                } else {
-                    Circle().strokeBorder(BK.ink.opacity(0.3), style: StrokeStyle(lineWidth: 2, dash: [3, 3]))
-                }
-            }
-            .frame(width: 22, height: 22)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(step.title)
-                    .font(.system(size: 15, weight: i == stage ? .bold : (i < stage ? .semibold : .medium)))
-                    .foregroundStyle(i > stage ? BK.muted : BK.ink)
-                if let detail = step.detail {
-                    Text(detail).font(.system(size: 13)).foregroundStyle(BK.muted)
+        TimelineView(.animation(paused: reduceMotion)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 7) {
+                ForEach(0..<3, id: \.self) { i in
+                    let phase = ((t - Double(i) * 0.16) / 0.96).truncatingRemainder(dividingBy: 1)
+                    let wave = (1 - cos(phase * 2 * .pi)) / 2 // 0 → 1 → 0
+                    Circle().fill(Color.ink)
+                        .frame(width: 5, height: 5)
+                        .opacity(reduceMotion ? 0.4 : 0.14 + 0.41 * wave)
                 }
             }
         }
+        .accessibilityHidden(true)
     }
 }
 
 // MARK: - Aha reveal
 
+/// AppOnboarding 05: the first match turns over into place (the web's Turn
+/// over, 680 ms) with a success haptic. Save puts it on Want to read; Show me
+/// another deals the next pick; Skip goes home.
 struct AhaRevealView: View {
     @ObservedObject var viewModel: OnboardingViewModel
+    @State private var shown = false
 
     private var reason: String? {
         let labels = Genre.all.filter { viewModel.selectedGenres.contains($0.id) }.prefix(2).map(\.label)
-        return labels.isEmpty ? nil : "Picked from " + labels.joined(separator: " + ")
+        return labels.isEmpty ? nil : "Picked from " + labels.joined(separator: " · ")
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Text("YOUR FIRST MATCH")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .kerning(2)
-                        .foregroundStyle(BK.muted)
-                        .padding(.bottom, 18)
-
-                    if let book = viewModel.currentAhaBook {
-                        bookCard(book)
-                            .id(book.id)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        ScrollView {
+            VStack(spacing: 6) {
+                Text("Your first match").cw(.label).foregroundStyle(Color.muted)
+                Text("You'll love\nthis!").cw(.title1).foregroundStyle(Color.ink)
+                if let book = viewModel.currentAhaBook {
+                    TurningCover(book: book)
+                        .id(book.id)
+                        .padding(.top, 18)
+                        .padding(.bottom, 14)
+                    Text(book.title).cw(.title3).foregroundStyle(Color.ink)
+                    Text("by \(book.authorLine)").cw(.callout).foregroundStyle(Color.muted)
+                    if let reason {
+                        StatusPill(text: reason).padding(.top, 10)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 26)
-                .padding(.top, 20)
-                .padding(.bottom, 24)
-                .animation(.spring(response: 0.45, dampingFraction: 0.85), value: viewModel.ahaIndex)
             }
-            .scrollBounceBehavior(.basedOnSize)
-
-            ctaStack.padding(.horizontal, 26).padding(.bottom, 14)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, CW.gutter)
+            .padding(.top, 18)
+            .padding(.bottom, 24)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+        .onAppear { shown = true }
+        .sensoryFeedback(.success, trigger: shown)
     }
 
-    private func bookCard(_ book: RecBook) -> some View {
-        VStack(spacing: 0) {
-            cover(book)
-            Text(book.title)
-                .font(.system(size: 24, weight: .bold, design: .serif))
-                .foregroundStyle(BK.ink)
-                .multilineTextAlignment(.center)
-                .padding(.top, 22)
-            Text("by \(book.authorLine)")
-                .font(.system(size: 14))
-                .foregroundStyle(BK.muted)
-                .multilineTextAlignment(.center)
-                .padding(.top, 4)
-            loveBubble.padding(.top, 14)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var loveBubble: some View {
-        HStack(alignment: .top, spacing: 6) {
-            CatAnimationView(asset: "CatMatchFrames")
-                .frame(width: 147, height: 147)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("You'll love\nthis!")
-                    .font(.system(size: 26, weight: .bold, design: .serif))
-                    .foregroundStyle(BK.ink)
-                    .lineSpacing(-2)
-                if let reason {
-                    Text(reason).font(.system(size: 13)).foregroundStyle(BK.muted)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(BK.card)
-            .overlay(Rectangle().stroke(BK.ink, lineWidth: 2))
-            .overlay(alignment: .topLeading) {
-                ZStack {
-                    BubbleTail().fill(BK.card)
-                    BubbleTail().stroke(BK.ink, lineWidth: 2)
-                }
-                .frame(width: 12, height: 18)
-                .offset(x: -11, y: 22)
-            }
-            .background(Rectangle().fill(BK.ink).offset(x: 4, y: 4))
-            .padding(.top, 16)
-        }
-    }
-
-    private func cover(_ book: RecBook) -> some View {
-        ZStack {
-            if let urlStr = book.coverURL, let url = URL(string: urlStr) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        coverPlaceholder
-                    }
-                }
-            } else {
-                coverPlaceholder
-            }
-        }
-        .frame(width: 160, height: 240)
-        .clipped()
-        .overlay(Rectangle().stroke(BK.ink, lineWidth: 2))
-        .background(Rectangle().fill(BK.ink).offset(x: 6, y: 6))
-        .rotationEffect(.degrees(-2))
-    }
-
-    private var coverPlaceholder: some View {
-        ZStack {
-            BK.paper2
-            Image(systemName: "book.closed")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(BK.muted)
-        }
-    }
-
-    private var ctaStack: some View {
+    private var actions: some View {
         VStack(spacing: 10) {
             if let err = viewModel.errorMessage {
-                Text(err)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.22))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+                Text(err).cw(.footnote).foregroundStyle(Color.danger).multilineTextAlignment(.center)
             }
-
-            OnboardingPrimaryButton(
-                title: "Save to my shelves",
-                isLoading: viewModel.isAddingBook
-            ) {
+            Button("Save to my shelves") {
                 Task { await viewModel.saveToShelf() }
             }
-
-            Button {
-                withAnimation { viewModel.showAnother() }
-            } label: {
-                Text("Show me another")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color(white: 0.3))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-            }
-            .buttonStyle(ScaleButtonStyle())
+            .buttonStyle(CWButtonStyle(fullWidth: true, loading: viewModel.isAddingBook))
             .disabled(viewModel.isAddingBook)
-
-            Button {
-                viewModel.skipAha()
-            } label: {
-                Text("Skip to home")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color(white: 0.55))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-            }
-            .buttonStyle(ScaleButtonStyle())
-            .disabled(viewModel.isAddingBook)
+            Button("Show me another") { viewModel.showAnother() }
+                .buttonStyle(CWButtonStyle(kind: .line, fullWidth: true))
+                .disabled(viewModel.isAddingBook)
+            CWLinkButton("Skip to home") { viewModel.skipAha() }
+                .disabled(viewModel.isAddingBook)
         }
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .background(Color.paper)
     }
 }
 
-private struct BubbleTail: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: r.maxX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.minX, y: r.midY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
-        return p
+/// A 168 pt cover at sh-2 that turns over from its edge when it appears; a
+/// new pick is a new view, so it turns too. Reduced motion fades it in.
+private struct TurningCover: View {
+    let book: RecBook
+    @State private var turned = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        BookCoverView(url: book.coverURL, width: 168, cornerRadius: 0,
+                      title: book.title, author: book.authorLine, lifted: true)
+            .rotation3DEffect(.degrees(reduceMotion || turned ? 0 : -90), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            .opacity(!reduceMotion || turned ? 1 : 0)
+            .onAppear {
+                withAnimation(reduceMotion ? .easeInOut(duration: CW.d2) : .cwOut(0.68)) { turned = true }
+            }
     }
 }
 
 // MARK: - Cat animation
 
-/// Plays a pre-drawn cat loop (CatPlayFrames / CatMatchFrames data sets) at its own 30fps.
+/// Plays a pre-drawn cat loop (the CatPlayFrames data set) at its own 30fps.
 /// Frames are vector shapes exported from the design rig, so they stay sharp at any size.
 struct CatAnimationView: View {
     let asset: String
@@ -354,7 +219,7 @@ struct CatClip {
             case "vb":
                 let n = kv[1].split(separator: ",").compactMap { Double($0) }
                 if n.count == 4 { viewBox = CGRect(x: n[0], y: n[1], width: n[2], height: n[3]) }
-            case "colors": colors = kv[1].split(separator: ",").map { Color(hex: String($0)) }
+            case "colors": colors = kv[1].split(separator: ",").map(Self.token)
             default: break
             }
         }
@@ -365,6 +230,17 @@ struct CatClip {
                 guard let index = piece.first?.wholeNumberValue, index < colors.count else { return nil }
                 return Piece(color: colors[index], path: Self.path(piece.dropFirst()))
             }
+        }
+    }
+
+    /// The rig's ink, paper and fur shade become Cover Wall tokens, so the cat
+    /// draws ink on paper (and follows dark mode); the frame files stay as shipped.
+    private static func token(_ hex: Substring) -> Color {
+        switch hex.uppercased() {
+        case "151513": .ink
+        case "FFFFFF": .surface
+        case "ECE7DD": .surface2
+        default: Color(hex: String(hex))
         }
     }
 

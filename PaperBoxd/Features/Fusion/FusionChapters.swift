@@ -1,8 +1,8 @@
 import SwiftUI
 
-// The Fusion story. Port of the design prototype's fusion2/stories-a.jsx and
-// stories-b.jsx, laid out against the 402pt grid the player scales. Pages the
-// two shelves cannot fill honestly are skipped, not shown empty.
+// A Fusion as a two-ink print ("Editions", boards F2–F6): you print in yellow,
+// they print in blue, and the inks overprint to green where your shelves meet.
+// Pages the two shelves can't fill honestly are skipped, not shown empty.
 
 struct FusionActions {
     var toast: (String) -> Void = { _ in }
@@ -10,558 +10,582 @@ struct FusionActions {
     var explore: () -> Void = {}
     var next: () -> Void = {}
     var addToTBR: ([FusionBook]) -> Void = { _ in }
+    /// Opens the chat with them, a first line already drafted.
+    var chat: (String) -> Void = { _ in }
+    /// Create a Fusion with someone else.
+    var fuseAnother: () -> Void = {}
 }
 
 struct FusionChapter: Identifiable {
     let id: String
-    let isDark: Bool
-    let content: (FusionStory, _ number: Int, _ total: Int, FusionActions) -> AnyView
+    let ground: StoryGround
+    var holds = false
+    var shareable = true
+    let content: (FusionStory, FusionActions) -> AnyView
 
     static func all(for s: FusionStory) -> [FusionChapter] {
         var c: [FusionChapter] = [
-            .init(id: "score", isDark: false) { s, n, of, _ in AnyView(ScorePage(s: s, n: n, of: of)) },
-            .init(id: "numbers", isDark: false) { s, n, of, _ in AnyView(NumbersPage(s: s, n: n, of: of)) },
+            .init(id: "score", ground: .paper) { s, _ in AnyView(ScorePage(s: s)) },
+            .init(id: "common", ground: .ink) { s, _ in AnyView(CommonPage(s: s)) },
         ]
-        if !s.sharedLoved.isEmpty {
-            c.append(.init(id: "loved", isDark: false) { s, n, of, _ in AnyView(LovedPage(s: s, n: n, of: of)) })
+        if QuizPage.book(s) != nil {
+            c.append(.init(id: "quiz", ground: .paper, holds: true, shareable: false) { s, _ in AnyView(QuizPage(s: s)) })
         }
-        if !s.agree.isEmpty {
-            c.append(.init(id: "agree", isDark: false) { s, n, of, _ in AnyView(AgreePage(s: s, n: n, of: of)) })
+        if !s.sharedLoved.isEmpty { c.append(.init(id: "loved", ground: .ink) { s, _ in AnyView(LovedPage(s: s)) }) }
+        if !s.agree.isEmpty { c.append(.init(id: "agree", ground: .paper) { s, _ in AnyView(AgreePage(s: s)) }) }
+        if RedFlagPage.hasContent(s) {
+            c.append(.init(id: "red-flag", ground: .ink, shareable: false) { AnyView(RedFlagPage(s: $0, act: $1)) })
         }
-        if !s.splits.isEmpty || s.disagreement != nil {
-            c.append(.init(id: "split", isDark: false) { s, n, of, _ in AnyView(SplitPage(s: s, n: n, of: of)) })
-        }
-        if !s.forYou.isEmpty {
-            c.append(.init(id: "their-shelf", isDark: false) { AnyView(TheirShelfPage(s: $0, n: $1, of: $2, act: $3)) })
-        }
-        if !s.forThem.isEmpty {
-            c.append(.init(id: "your-shelf", isDark: false) { s, n, of, _ in AnyView(YourShelfPage(s: s, n: n, of: of)) })
-        }
-        if s.pick != nil {
-            c.append(.init(id: "pick", isDark: true) { AnyView(PickPage(s: $0, n: $1, of: $2, act: $3)) })
-        }
-        if s.wildcard != nil {
-            c.append(.init(id: "wildcard", isDark: true) { AnyView(WildcardPage(s: $0, n: $1, of: $2, act: $3)) })
-        }
-        c.append(.init(id: "verdict", isDark: false) { AnyView(VerdictPage(s: $0, n: $1, of: $2, act: $3)) })
+        if !s.forYou.isEmpty { c.append(.init(id: "their-shelf", ground: .paper) { AnyView(TheirShelfPage(s: $0, act: $1)) }) }
+        if !s.forThem.isEmpty { c.append(.init(id: "your-shelf", ground: .ink) { s, _ in AnyView(YourShelfPage(s: s)) }) }
+        if s.pick != nil { c.append(.init(id: "pick", ground: .paper) { s, _ in AnyView(PickPage(s: s)) }) }
+        if s.wildcard != nil { c.append(.init(id: "wildcard", ground: .ink) { AnyView(WildcardPage(s: $0, act: $1)) }) }
+        c.append(.init(id: "verdict", ground: .paper, shareable: false) { AnyView(VerdictPage(s: $0, act: $1)) })
         return c
     }
 }
 
-private struct RunHead: View {
-    let n: Int
-    let of: Int
-    var dark = false
+/// "● You  ● Alex  ● Together": a dot of each ink, and of what they make.
+private func inkLegend(_ them: String) -> some View {
+    HStack(spacing: 16) {
+        ForEach(Array([(StoryInk.you.bright, "You"), (StoryInk.them.bright, them), (StoryInk.together, "Together")].enumerated()),
+                id: \.offset) { _, item in
+            HStack(spacing: 6) {
+                Circle().fill(item.0).frame(width: 10, height: 10)
+                Text(item.1).storyKicker(1).fontWeight(.semibold).lineLimit(1)
+            }
+        }
+    }
+    .accessibilityHidden(true)
+}
+
+private func stars(_ n: Int) -> String {
+    let n = min(max(n, 0), 5)
+    return String(repeating: "★", count: n) + String(repeating: "☆", count: 5 - n)
+}
+
+/// "A, B and C".
+private func list(_ items: [String]) -> String {
+    guard let last = items.last else { return "" }
+    return items.count == 1 ? last : items.dropLast().joined(separator: ", ") + " and " + last
+}
+
+/// Up to three covers in a row, dealt in.
+private struct CoverRow<Foot: View>: View {
+    let books: [FusionBook]
+    @ViewBuilder var foot: (Int) -> Foot
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                FZLabel(text: "PaperBoxd Fusion", color: dark ? FZ.muteOnDark : FZ.grey)
-                Spacer()
-                FZNum(text: "\(String.fzIndex(n)) / \(String.fzIndex(of))", size: 10, color: dark ? FZ.muteOnDark : FZ.grey, bold: false)
+        let shown = Array(books.prefix(3))
+        let width: CGFloat = shown.count == 1 ? 150 : shown.count == 2 ? 124 : 100
+        HStack(alignment: .top, spacing: 14) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { i, b in
+                VStack(spacing: 12) {
+                    StoryCover(url: b.coverURL, title: b.title, author: b.author, width: width, deep: true)
+                        .rotationEffect(.degrees(shown.count == 1 ? -2 : [-3, 1.5, -1.5][i]))
+                    foot(i)
+                }
+                .storyEnter(.deal, delay: 0.15 + Double(i) * 0.08)
             }
-            FZRule(delay: 0.2, dark: dark)
         }
+        .frame(maxWidth: .infinity)
     }
 }
 
-// MARK: - 01 Score
+extension CoverRow where Foot == EmptyView {
+    init(books: [FusionBook]) { self.init(books: books, foot: { _ in EmptyView() }) }
+}
+
+// MARK: - F2 Score
 
 private struct ScorePage: View {
     let s: FusionStory
-    let n: Int, of: Int
 
     var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            Spacer()
-            PBRise(delay: 0.3) {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    PBCount(value: s.score, delay: 0.38, duration: 1.1, font: FZ.heading(176), color: FZ.ink)
-                        .tracking(FZ.tracking(176))
-                    Text("%").font(FZ.heading(56)).foregroundStyle(FZ.accent)
-                }
-            }
-            PBFade(delay: 0.76) { FZLabel(text: "Taste Fusion", size: 12) }.padding(.top, 18)
-            FZOverprint(a: s.me.first.uppercased(), b: s.them.first.uppercased(), size: 44, delay: 0.9)
+        VStack(spacing: 0) {
+            Text("Taste Fusion").storyKicker().frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 10)
+            Overprint(score: s.score, diameter: 210, me: s.me, them: s.them, ring: StoryGround.paper.bg)
+            inkLegend(s.them.first).padding(.top, 14)
+            FitCount(value: s.score, suffix: "%", max: 172, alignment: .center, duration: 1.2, delay: 0.6)
                 .padding(.top, 34)
-            Spacer()
-            FZRule(delay: 1.2)
-            PBFade(delay: 1.28) { FZBody(text: s.scoreLine, size: 17, opacity: 1) }.padding(.top, 16)
-            HStack(alignment: .top, spacing: 8) {
-                stat("\(s.sharedCount)", "Shared", 1.38)
-                stat("\(s.agreement)%", "Agree", 1.47)
-                stat("\(s.sharedAuthors.count)", "Authors", 1.56)
-            }
-            .padding(.top, 20)
-        }
-    }
-
-    private func stat(_ v: String, _ l: String, _ d: Double) -> some View {
-        PBFade(delay: d) {
-            VStack(alignment: .leading, spacing: 5) {
-                FZNum(text: v, size: 22)
-                FZLabel(text: l, size: 9)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 10)
+            Text(StoryMath.brand(s.scoreLine)).storyLine().multilineTextAlignment(.center).frame(maxWidth: .infinity)
         }
     }
 }
 
-// MARK: - 02 Numbers
+// MARK: - F3 Common ground
 
-private struct NumbersPage: View {
+private struct CommonPage: View {
     let s: FusionStory
-    let n: Int, of: Int
-
-    private var rest: [(Int, String)] {
-        [
-            (s.sharedAuthors.count, "Authors in common"),
-            (s.sharedGenres.count, "Genres you both obsess over"),
-            (s.waitingCount, "Books waiting for both of you"),
-        ].filter { $0.0 > 0 }
-    }
 
     var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            PBFade(delay: 0.26) { FZLabel(text: "What you share") }.padding(.top, 26)
-            PBRise(delay: 0.36) {
-                PBCount(value: s.lovedCount, delay: 0.44, duration: 1.2, font: FZ.heading(128), color: FZ.accent)
-                    .tracking(FZ.tracking(128))
-            }
-            .padding(.top, 12)
-            FZStack(lines: [s.lovedCount == 1 ? "book you" : "books you", "both loved"], size: 30, delay: 0.52)
-                .padding(.top, 8)
-            Spacer()
-            ForEach(Array(rest.enumerated()), id: \.offset) { i, row in
-                FZRule(delay: 0.76 + Double(i) * 0.12)
-                PBSlide(delay: 0.82 + Double(i) * 0.12, distance: 18) {
-                    HStack(alignment: .firstTextBaseline, spacing: 16) {
-                        PBCount(value: row.0, delay: 0.88 + Double(i) * 0.12, duration: 0.9, font: FZ.heading(40), color: FZ.ink)
-                            .frame(width: 74, alignment: .leading)
-                        FZBody(text: row.1, size: 14)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.vertical, 15)
-                }
-            }
-            if !rest.isEmpty { FZRule(delay: 1.14) }
+        let on = Int((Double(s.agreement) / 100 * 12).rounded())
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Common ground").storyKicker()
+            FitCount(value: s.sharedCount, max: 250).padding(.top, 30)
+            Text("\(StoryMath.plural(s.sharedCount, "book")) on both shelves.").storyBold(30).padding(.top, 22)
+            Text(agreed).storyLine().padding(.top, 8)
             if s.sharedCount > 0 {
-                PBFade(delay: 1.22) {
-                    FZBody(text: "You have both read \(s.sharedCount) of the same books, and agreed about \(s.agreement)% of them.", size: 13.5)
-                }
-                .padding(.top, 18)
-            }
-        }
-    }
-}
-
-// MARK: - 03 Both loved
-
-private struct LovedPage: View {
-    let s: FusionStory
-    let n: Int, of: Int
-
-    private let columns = Array(repeating: GridItem(.fixed(100), spacing: 11, alignment: .topLeading), count: 3)
-
-    var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            PBRise(delay: 0.28) {
-                (Text("\(s.lovedCount)").foregroundColor(FZ.accent) + Text(s.lovedCount == 1 ? " book you" : " books you"))
-                    .font(FZ.heading(38)).tracking(FZ.tracking(38)).foregroundStyle(FZ.ink)
-            }
-            .padding(.top, 24)
-            PBRise(delay: 0.36) { FZHeading(text: "both loved", size: 38) }
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                ForEach(Array(s.sharedLoved.enumerated()), id: \.element.id) { i, b in
-                    VStack(alignment: .leading, spacing: 7) {
-                        FZCover(book: b, width: 100, owner: .both, delay: 0.48 + Double(i) * 0.085)
-                        PBFade(delay: 0.76 + Double(i) * 0.085) {
-                            HStack(spacing: 7) {
-                                FZNum(text: "\(b.you ?? 0)", size: 12, color: FZ.accent)
-                                FZNum(text: "/", size: 12, color: FZ.grey, bold: false)
-                                FZNum(text: "\(b.them ?? 0)", size: 12)
-                            }
-                        }
+                HStack(spacing: 4) {
+                    ForEach(0..<12, id: \.self) { i in
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(i < on ? AnyShapeStyle(StoryInk.you.bright) : AnyShapeStyle(.foreground.opacity(0.16)))
+                            .frame(height: 30)
+                            .storyEnter(.growY, delay: 0.3 + Double(i) * 0.04)
                     }
                 }
-            }
-            .padding(.top, 26)
-            Spacer()
-            FZRule(delay: 1.2)
-            PBFade(delay: 1.26) {
-                HStack(alignment: .bottom, spacing: 14) {
-                    FZBody(text: footnote, size: 13.5)
-                    Spacer(minLength: 0)
-                    VStack(alignment: .trailing, spacing: 4) {
-                        FZLabel(text: "You", size: 9, color: FZ.accent)
-                        FZLabel(text: s.them.first, size: 9)
-                    }
+                .padding(.top, 22)
+                .accessibilityHidden(true)
+                HStack {
+                    Text("Agreed").storyKicker()
+                    Spacer()
+                    Text("\(s.agreement)%").storyKicker(1)
                 }
+                .padding(.top, 8)
+                .accessibilityElement(children: .combine)
             }
-            .padding(.top, 14)
-        }
-    }
-
-    private var footnote: String {
-        guard let top = s.sharedLoved.first, let y = top.you, let t = top.them else { return "" }
-        if y == 5 && t == 5 { return "Both of you gave \(top.title) five stars." }
-        return "You gave \(top.title) \(y). \(s.them.first) gave it \(t)."
-    }
-}
-
-// MARK: - 04 Agree
-
-private struct AgreePage: View {
-    let s: FusionStory
-    let n: Int, of: Int
-    private let sizes: [CGFloat] = [34, 28, 23, 19]
-
-    private var isAxes: Bool { s.agree.first?.kind == "axis" }
-
-    var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            PBFade(delay: 0.26) { FZLabel(text: "Where you agree") }.padding(.top, 26)
-            FZStack(lines: isAxes ? ["You want the same", "shape of book"] : ["You read the same", "kinds of book"], size: 34, delay: 0.34)
-                .padding(.top, 12)
-            VStack(spacing: 0) {
-                ForEach(Array(s.agree.enumerated()), id: \.offset) { i, a in
-                    FZRule(delay: 0.52 + Double(i) * 0.15)
-                    PBSlide(delay: 0.58 + Double(i) * 0.15, distance: 20) {
-                        HStack(alignment: .bottom, spacing: 12) {
-                            FZHeading(text: a.phrase, size: sizes[min(i, sizes.count - 1)])
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            HStack(spacing: 8) {
-                                FZNum(text: "\(a.you)", size: 13, color: FZ.accent)
-                                FZNum(text: "/", size: 13, color: FZ.grey, bold: false)
-                                FZNum(text: "\(a.them)", size: 13)
-                            }
-                            .padding(.bottom, 3)
-                        }
-                        .padding(.vertical, 16)
-                    }
-                }
-                FZRule(delay: 1.12)
-            }
-            .padding(.top, 30)
-            Spacer()
-            PBFade(delay: 1.2) {
-                FZLabel(text: isAxes ? "\(s.agree.count) of nine taste axes · both confident" : "Share of each shelf, you / \(s.them.first)", size: 9)
-            }
-        }
-    }
-}
-
-// MARK: - 05 Split
-
-private struct SplitPage: View {
-    let s: FusionStory
-    let n: Int, of: Int
-
-    var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            FZStack(lines: ["But you're not", "the same reader"], size: 36, delay: 0.28).padding(.top, 24)
-            if !s.splits.isEmpty {
-                HStack(spacing: 0) {
-                    PBFade(delay: 0.5) { FZLabel(text: s.me.first, size: 9.5, color: FZ.accent) }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    PBFade(delay: 0.54) { FZLabel(text: s.them.first, size: 9.5) }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 16)
-                }
-                .padding(.top, 26)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(s.splits.enumerated()), id: \.offset) { i, sp in
-                        FZRule(delay: 0.6 + Double(i) * 0.15)
-                        HStack(alignment: .top, spacing: 0) {
-                            PBSlide(delay: 0.66 + Double(i) * 0.15, distance: 16) {
-                                FZHeading(text: sp.you, size: 19, color: FZ.accent)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.trailing, 14)
-                            Rectangle().fill(FZ.line).frame(width: 1)
-                            PBSlide(delay: 0.66 + Double(i) * 0.15, from: .trailing, distance: 16) {
-                                FZHeading(text: sp.them, size: 19)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 16)
-                        }
-                        .padding(.vertical, 14)
-                        PBFade(delay: 0.76 + Double(i) * 0.15) { FZLabel(text: sp.label, size: 9) }
-                            .padding(.bottom, 14)
-                    }
-                    FZRule(delay: 1.08, color: FZ.ink, height: 1.5)
+            Spacer(minLength: 10)
+            if !s.sharedAuthors.isEmpty {
+                Text("Authors you share").storyKicker()
+                WrappedFlowRow(spacing: 8) {
+                    ForEach(s.sharedAuthors.prefix(4), id: \.self) { Stamp(text: $0, size: 12) }
                 }
                 .padding(.top, 10)
             }
-            Spacer()
-            if let d = s.disagreement, let y = d.you, let t = d.them {
-                PBFade(delay: 1.16) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        FZLabel(text: "Your biggest disagreement", size: 9)
-                        FZHeading(text: d.title, size: 24)
-                        HStack(spacing: 16) {
-                            FZRate(who: s.me.first, n: y, color: FZ.accent, size: 15)
-                            FZRate(who: s.them.first, n: t, size: 15)
-                        }
+            if !s.sharedGenres.isEmpty {
+                Text("Shelves you share").storyKicker().padding(.top, s.sharedAuthors.isEmpty ? 0 : 18)
+                WrappedFlowRow(spacing: 8) {
+                    ForEach(Array(s.sharedGenres.prefix(4).enumerated()), id: \.offset) { i, g in
+                        let ink = i % 2 == 0 ? StoryInk.you : StoryInk.them
+                        Stamp(text: g, color: ink.deep, fill: ink.bright, border: ink.bright, size: 12)
                     }
                 }
+                .padding(.top, 10)
             }
+        }
+    }
+
+    private var agreed: String {
+        guard s.sharedCount > 0 else { return "Not one yet. Which makes the rest more interesting." }
+        let n = Int((Double(s.sharedCount) * Double(s.agreement) / 100).rounded())
+        if s.sharedCount == 1 { return n == 1 ? "And you agreed about it." : "And you didn't agree about it." }
+        if n >= s.sharedCount { return "You agreed about every one of them." }
+        if n == 0 { return "You agreed about none of them." }
+        return "You agreed about \(StoryMath.spell(n)) of them."
+    }
+}
+
+// MARK: - F4 Who rated it higher?
+
+private struct QuizPage: View {
+    let s: FusionStory
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// true: they guessed you.
+    @State private var picked: Bool?
+
+    /// A book you both rated, and not the same.
+    static func book(_ s: FusionStory) -> FusionBook? {
+        s.sharedLoved.first { $0.you != nil && $0.them != nil && $0.you != $0.them }
+    }
+
+    var body: some View {
+        if let b = Self.book(s), let y = b.you, let t = b.them {
+            let meWon = y > t
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Quick one").storyKicker()
+                Text("Who rated \(b.title) higher?").storyDisplay(38).padding(.top, 16)
+                Spacer(minLength: 10)
+                StoryCover(url: b.coverURL, title: b.title, author: b.author, width: 136, deep: true)
+                    .rotationEffect(.degrees(-2))
+                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 10)
+                HStack(spacing: 12) {
+                    face(me: true, won: meWon, rating: y)
+                    face(me: false, won: !meWon, rating: t)
+                }
+                ZStack(alignment: .topLeading) {
+                    if let picked {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(winner(meWon: meWon, by: abs(y - t))).storyDisplay(30)
+                            Text(verdict(right: picked == meWon, meWon: meWon, y: y, t: t)).storyLine(17)
+                        }
+                        .transition(.opacity.combined(with: .offset(y: 8)))
+                    } else {
+                        Text("Tap a face. The story waits for you.").storyLine(17).opacity(0.75)
+                            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+                .padding(.top, 18)
+            }
+            .sensoryFeedback(trigger: picked) { _, new in new.map { $0 == meWon ? .success : .error } }
+        }
+    }
+
+    private func face(me: Bool, won: Bool, rating: Int) -> some View {
+        let done = picked != nil
+        let ink = me ? StoryInk.you : StoryInk.them
+        let person = me ? s.me : s.them
+        return Button {
+            guard picked == nil else { return }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.4)) { picked = me }
+        } label: {
+            VStack(spacing: 10) {
+                InkFace(person: person, tint: me ? StoryInk.youTint : StoryInk.themTint, size: 58)
+                    .overlay(Circle().strokeBorder(ink.bright, lineWidth: 3))
+                Text(me ? "You" : person.first).font(.geist(17, .bold)).tracking(-0.17).lineLimit(1)
+                Text(done ? stars(rating) : " ").font(.geistMono(15, .semibold)).tracking(1.2).frame(minHeight: 16)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 18)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 16)
+            .background(done && won ? ink.bright : Color(rgb: 0xEBE5DB), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .foregroundStyle(done && won ? ink.deep : StoryGround.paper.fg)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .offset(y: done && won ? -6 : 0)
+        .opacity(done && !won ? 0.55 : 1)
+        .accessibilityLabel(me ? "You" : person.first)
+        .accessibilityValue(done ? "\(rating) stars" : "")
+    }
+
+    private func winner(meWon: Bool, by diff: Int) -> String {
+        "\(meWon ? "You" : s.them.first), by \(diff == 1 ? "one star" : "\(StoryMath.spell(diff)) stars")."
+    }
+
+    private func verdict(right: Bool, meWon: Bool, y: Int, t: Int) -> String {
+        let them = s.them.first, yw = StoryMath.spell(y), tw = StoryMath.spell(t)
+        switch (right, meWon) {
+        case (true, false): return "You called it. \(StoryMath.Spell(t)) stars to your \(yw)."
+        case (true, true): return "You called it. Your \(yw) to \(them)'s \(tw)."
+        case (false, false): return "Not quite. \(them) gave it \(tw), you gave it \(yw)."
+        case (false, true): return "Not quite. You gave it \(yw), \(them) gave it \(tw)."
         }
     }
 }
 
-// MARK: - 06 Their shelf
+// MARK: - Both loved
+
+private struct LovedPage: View {
+    let s: FusionStory
+
+    var body: some View {
+        let shown = Array(s.sharedLoved.prefix(3))
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Both loved").storyKicker()
+            Text(headline).storyDisplay(40).padding(.top, 16)
+            Spacer(minLength: 10)
+            CoverRow(books: shown) { i in
+                Stamp(text: "✓ Both", angle: [-5, 3, -2][i], size: 11)
+            }
+            Spacer(minLength: 10)
+            Text(list(shown.map(\.title)) + ".").storyLine(18)
+        }
+    }
+
+    private var headline: String {
+        if let top = s.sharedLoved.first, top.you == 5, top.them == 5 {
+            return "You both gave \(top.title) five stars."
+        }
+        let n = max(s.lovedCount, s.sharedLoved.count)
+        return "\(StoryMath.Spell(n)) \(StoryMath.plural(n, "book")) you both loved."
+    }
+}
+
+// MARK: - Same shape of book
+
+private struct AgreePage: View {
+    let s: FusionStory
+
+    var body: some View {
+        let isAxes = s.agree.first?.kind == "axis"
+        VStack(alignment: .leading, spacing: 0) {
+            Text(isAxes ? "Same shape of book" : "Same shelves").storyKicker()
+            Text(isAxes ? "You want the same kind of book." : "You keep the same shelves.").storyDisplay(40).padding(.top, 16)
+            Spacer(minLength: 10)
+            VStack(alignment: .leading, spacing: 22) {
+                ForEach(Array(s.agree.prefix(4).enumerated()), id: \.offset) { i, a in
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(a.phrase).font(.geist(17, .semibold, relativeTo: .headline)).tracking(-0.17)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Text("\(a.you) · \(a.them)").font(.geistMono(13, .semibold)).monospacedDigit()
+                        }
+                        // The two inks overprint where you agree.
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.foreground.opacity(0.1))
+                            bar(a.you, StoryInk.you.bright)
+                            bar(a.them, StoryInk.them.bright).blendMode(.multiply)
+                        }
+                        .compositingGroup()
+                        .frame(height: 14)
+                        .storyEnter(.growX, delay: 0.2 + Double(i) * 0.12)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(a.phrase): you \(a.you), \(s.them.first) \(a.them)")
+                }
+            }
+            Spacer(minLength: 10)
+            inkLegend(s.them.first)
+            if isAxes {
+                Text("\(StoryMath.Spell(s.agree.count)) of nine taste axes · both confident").storyKicker().padding(.top, 10)
+            }
+        }
+    }
+
+    private func bar(_ value: Int, _ color: Color) -> some View {
+        Capsule().fill(color).scaleEffect(x: CGFloat(min(max(value, 2), 100)) / 100, anchor: .leading)
+    }
+}
+
+// MARK: - F5 Red flag
+
+private struct RedFlagPage: View {
+    let s: FusionStory
+    let act: FusionActions
+
+    static func hasContent(_ s: FusionStory) -> Bool {
+        (s.disagreement?.you != nil && s.disagreement?.them != nil) || !s.splits.isEmpty
+    }
+
+    var body: some View {
+        if let d = s.disagreement, let y = d.you, let t = d.them {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Red flag · your biggest split").storyKicker()
+                Spacer(minLength: 10)
+                StoryCover(url: d.coverURL, title: d.title, author: d.author, width: 150, deep: true)
+                    .rotationEffect(.degrees(2))
+                    .frame(maxWidth: .infinity)
+                    .storyEnter(.rise)
+                HStack(alignment: .bottom, spacing: 10) {
+                    side("You", y, StoryInk.you.bright, .leading, delay: 0.2)
+                    Text("vs").storyDisplay(26).opacity(0.6).padding(.bottom, 40)
+                    side(s.them.first, t, StoryInk.them.bright, .trailing, delay: 0.35)
+                }
+                .padding(.top, 30)
+                Spacer(minLength: 10)
+                Text("We need to talk about \(d.title).").storyDisplay(34)
+                settle("We need to talk about \(d.title). You gave it \(StoryMath.spell(t)) \(StoryMath.plural(t, "star"))?")
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Red flag · where you split").storyKicker()
+                Text("Not the same reader.").storyDisplay(40).padding(.top, 16)
+                Spacer(minLength: 10)
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(Array(s.splits.prefix(3).enumerated()), id: \.offset) { _, sp in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(sp.label).storyKicker()
+                            Text(sp.you).font(.geist(19, .bold)).foregroundStyle(StoryInk.you.bright)
+                            Text(sp.them).font(.geist(19, .bold)).foregroundStyle(StoryInk.them.bright)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .storyEnter(.rise)
+                Spacer(minLength: 10)
+                if let sp = s.splits.first { settle("We need to talk. \(sp.them)? Really?") }
+            }
+        }
+    }
+
+    private func side(_ name: String, _ rating: Int, _ color: Color, _ align: HorizontalAlignment, delay: Double) -> some View {
+        VStack(alignment: align, spacing: 0) {
+            Text(name).storyKicker(1).lineLimit(1)
+            FitText(text: "\(rating)", max: 132, alignment: align).padding(.top, 10).storyEnter(.rise, delay: delay)
+            Text(stars(rating)).font(.geistMono(14, .semibold)).tracking(1.4).padding(.top, 12)
+        }
+        .foregroundStyle(color)
+        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: align, vertical: .center))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name): \(rating) stars")
+    }
+
+    private func settle(_ draft: String) -> some View {
+        Button { act.chat(draft) } label: {
+            Label("Settle this in chat", systemImage: "bubble.left")
+        }
+        .buttonStyle(StoryButtonStyle(ground: .ink))
+        .padding(.top, 20)
+    }
+}
+
+// MARK: - From their shelf
 
 private struct TheirShelfPage: View {
     let s: FusionStory
-    let n: Int, of: Int
     let act: FusionActions
 
     var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            PBRise(delay: 0.28) { FZHeading(text: "Books \(s.them.first) loves", size: 34) }.padding(.top, 24)
-            PBRise(delay: 0.35) { FZHeading(text: "that you haven't read", size: 34, color: FZ.grey) }
-            VStack(spacing: 0) {
-                ForEach(Array(s.forYou.enumerated()), id: \.element.id) { i, b in
-                    FZRule(delay: 0.48 + Double(i) * 0.17)
-                    PBSlide(delay: 0.54 + Double(i) * 0.17, distance: 20) {
-                        HStack(alignment: .top, spacing: 14) {
-                            FZNum(text: .fzIndex(i + 1), size: 30, color: FZ.grey).frame(width: 34, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 0) {
-                                FZHeading(text: b.title, size: 22)
-                                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                    FZLabel(text: b.author, size: 9)
-                                    if let t = b.them { FZRate(who: s.them.first, n: t) }
-                                }
-                                .padding(.top, 8)
-                                if let r = b.reason { FZBody(text: r, size: 13).padding(.top, 9) }
-                                HStack(spacing: 12) {
-                                    FZPill(title: "Add to TBR", compact: true, fullWidth: false) { act.addToTBR([b]) }
-                                    if let m = b.match { FZLabel(text: m, size: 9, color: FZ.accent) }
-                                }
-                                .padding(.top, 11)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 16)
+        let shown = Array(s.forYou.prefix(3))
+        VStack(alignment: .leading, spacing: 0) {
+            Text("From \(s.them.first)'s shelf").storyKicker()
+            Text(shown.count == 1 ? "\(s.them.first) loves this one. You haven't read it." : "\(s.them.first) loves these. You haven't read them.")
+                .storyDisplay(40).padding(.top, 16)
+            Spacer(minLength: 10)
+            CoverRow(books: shown) { i in
+                // One book: the button below already says it.
+                if shown.count > 1 {
+                    Button { act.addToTBR([shown[i]]) } label: {
+                        Text("+ TBR").storyKicker(1).frame(minWidth: 60, minHeight: 32).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add \(shown[i].title) to your TBR")
                 }
-                FZRule(delay: 1.02)
             }
-            .padding(.top, 26)
-            Spacer()
-            PBFade(delay: 1.1) { FZLabel(text: "From \(s.them.first)'s shelf", size: 9) }
+            Spacer(minLength: 10)
+            if shown.count == 1, let b = shown.first {
+                Text(b.title).storyTitle(22)
+                if let reason = b.reason { Text(StoryMath.brand(reason)).storyKicker().padding(.top, 6) }
+            }
+            Button(s.forYou.count == 1 ? "Add to your TBR" : "Add all \(s.forYou.count) to your TBR") { act.addToTBR(s.forYou) }
+                .buttonStyle(StoryButtonStyle(ground: .paper))
+                .padding(.top, 16)
         }
     }
 }
 
-// MARK: - 07 Your shelf
+// MARK: - From your shelf
 
 private struct YourShelfPage: View {
     let s: FusionStory
-    let n: Int, of: Int
 
     var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            PBRise(delay: 0.28) { FZHeading(text: "Books you should", size: 34) }.padding(.top, 24)
-            PBRise(delay: 0.35) { FZHeading(text: "give \(s.them.first)", size: 34, color: FZ.accent) }
-            HStack(spacing: 11) {
-                ForEach(Array(s.forThem.enumerated()), id: \.element.id) { i, b in
-                    FZCover(book: b, width: 100, owner: .you, delay: 0.48 + Double(i) * 0.11, rotation: i == 1 ? 0 : (i == 0 ? -1.5 : 1.5))
-                }
-            }
-            .padding(.top, 28)
-            VStack(spacing: 0) {
-                ForEach(Array(s.forThem.enumerated()), id: \.element.id) { i, b in
-                    FZRule(delay: 0.76 + Double(i) * 0.14)
-                    PBSlide(delay: 0.82 + Double(i) * 0.14, distance: 16) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            FZNum(text: .fzIndex(i + 1), size: 11, color: FZ.accent).frame(width: 20, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 6) {
-                                FZHeading(text: b.title, size: 17)
-                                if let r = b.reason { FZBody(text: r, size: 12.5) }
-                            }
-                            Spacer(minLength: 0)
-                            if let y = b.you { FZRate(who: "You", n: y, color: FZ.accent) }
-                        }
-                        .padding(.vertical, 13)
-                    }
-                }
-                FZRule(delay: 1.22)
-            }
-            .padding(.top, 26)
-            Spacer()
-            PBFade(delay: 1.3) { FZLabel(text: "\(s.them.first) sees these in their Fusion too", size: 9) }
+        let shown = Array(s.forThem.prefix(3))
+        VStack(alignment: .leading, spacing: 0) {
+            Text("From your shelf").storyKicker()
+            Text(shown.count == 1 ? "Give \(s.them.first) this one." : "Give \(s.them.first) these.").storyDisplay(40).padding(.top, 16)
+            Spacer(minLength: 10)
+            CoverRow(books: shown)
+            Spacer(minLength: 10)
+            if shown.count == 1, let b = shown.first { Text(b.title).storyTitle(22).padding(.bottom, 8) }
+            Text("\(s.them.first) sees \(shown.count == 1 ? "it" : "these") in their Fusion too.").storyLine(18)
         }
     }
 }
 
-// MARK: - 08 The pick
+// MARK: - The pick
 
 private struct PickPage: View {
     let s: FusionStory
-    let n: Int, of: Int
-    let act: FusionActions
 
     var body: some View {
         if let p = s.pick {
-            FZScreen(dark: true) {
-                RunHead(n: n, of: of, dark: true)
-                PBFade(delay: 0.26) { FZLabel(text: "Your Fusion found these", color: FZ.accent) }.padding(.top, 24)
-                FZStack(lines: ["Neither of you", "has read this"], size: 32, color: FZ.bg, delay: 0.34).padding(.top, 12)
-                HStack(alignment: .bottom, spacing: 18) {
-                    FZCover(book: p.book, width: 116, owner: .both, dark: true, delay: 0.48)
-                    VStack(alignment: .leading, spacing: 0) {
-                        PBRise(delay: 0.62) { FZHeading(text: p.book.title, size: 34, color: FZ.bg) }
-                        PBFade(delay: 0.72) { FZLabel(text: p.book.author, size: 9, color: FZ.bg.opacity(0.6)) }.padding(.top, 10)
-                        PBFade(delay: 0.82) {
-                            FZLabel(text: p.label, size: 9.5, color: FZ.accent)
-                                .padding(.horizontal, 10).padding(.vertical, 7)
-                                .overlay(Rectangle().stroke(FZ.accent, lineWidth: 1))
-                        }
-                        .padding(.top, 14)
-                    }
-                    .padding(.bottom, 4)
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 28)
-                VStack(spacing: 0) {
-                    ForEach(Array(p.reasons.enumerated()), id: \.offset) { i, r in
-                        PBSlide(delay: 0.94 + Double(i) * 0.13, distance: 16) {
-                            VStack(spacing: 0) {
-                                Rectangle().fill(FZ.lineOnDark).frame(height: 1)
-                                HStack(alignment: .top, spacing: 13) {
-                                    FZNum(text: .fzIndex(i + 1), size: 10, color: r.who == "you" ? FZ.accent : FZ.bg.opacity(0.5))
-                                        .frame(width: 18, alignment: .leading).padding(.top, 3)
-                                    FZBody(text: r.text, size: 13, color: FZ.bg, opacity: 0.86)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.vertical, 11)
-                            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("The pick · for both of you").storyKicker()
+                Spacer(minLength: 10)
+                StoryCover(url: p.book.coverURL, title: p.book.title, author: p.book.author, width: 170, deep: true)
+                    .rotationEffect(.degrees(-2))
+                    .frame(maxWidth: .infinity)
+                    .storyEnter(.rise)
+                Spacer(minLength: 10)
+                Text(p.book.title).storyDisplay(40)
+                if !p.book.author.isEmpty { Text(p.book.author).storyKicker().padding(.top, 8) }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(p.reasons.prefix(3).enumerated()), id: \.offset) { _, r in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            who(r.who)
+                            Text(StoryMath.brand(r.text)).storyLine(17)
                         }
                     }
                 }
-                .padding(.top, 28)
-                Spacer()
-                PBFade(delay: 1.5) {
-                    HStack(spacing: 10) {
-                        FZPill(title: s.also.isEmpty ? "Add to TBR" : "Add all \(1 + s.also.count)", solid: true, light: true) {
-                            act.addToTBR([p.book] + s.also)
-                        }
-                        if !s.also.isEmpty {
-                            VStack(alignment: .trailing, spacing: 4) {
-                                ForEach(s.also) { FZLabel(text: $0.title, size: 9, color: FZ.muteOnDark).lineLimit(1) }
-                            }
-                        }
-                    }
+                .padding(.top, 16)
+                if s.waitingCount > 1 {
+                    Text("One of \(s.waitingCount) books waiting for both of you").storyKicker().padding(.top, 14)
                 }
             }
         }
     }
+
+    /// Whose reason: your ink, theirs, or both overprinted.
+    @ViewBuilder private func who(_ w: String) -> some View {
+        switch w {
+        case "you": Circle().fill(StoryInk.you.bright).frame(width: 10, height: 10)
+        case "them": Circle().fill(StoryInk.them.bright).frame(width: 10, height: 10)
+        default: Overprint(score: 0, diameter: 10, meet: false, gap: 6).frame(width: 16, height: 10)
+        }
+    }
 }
 
-// MARK: - 09 Wildcard
+// MARK: - Wildcard
 
 private struct WildcardPage: View {
     let s: FusionStory
-    let n: Int, of: Int
     let act: FusionActions
 
     var body: some View {
         if let w = s.wildcard {
-            FZScreen(dark: true) {
-                RunHead(n: n, of: of, dark: true)
-                PBFade(delay: 0.26) { FZLabel(text: "One wildcard", color: FZ.accent) }.padding(.top, 26)
-                Spacer()
-                FZStack(lines: titleLines(w.book.title), size: 62, color: FZ.bg, delay: 0.38, step: 0.09)
-                PBFade(delay: 0.64) {
-                    HStack(alignment: .bottom, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            FZLabel(text: w.book.author, size: 9, color: FZ.bg.opacity(0.6))
-                            ForEach(Array(w.reasons.enumerated()), id: \.offset) { i, r in
-                                VStack(alignment: .leading, spacing: 11) {
-                                    Rectangle().fill(FZ.lineOnDark).frame(height: 1)
-                                    FZBody(text: r.text, size: 14, color: FZ.bg, opacity: 0.84)
-                                }
-                                .padding(.top, i == 0 ? 20 : 11)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        FZCover(book: w.book, width: 74, owner: .both, dark: true, delay: 0.9, rotation: -3)
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("One wildcard").storyKicker()
+                Spacer(minLength: 10)
+                StoryCover(url: w.book.coverURL, title: w.book.title, author: w.book.author, width: 170, deep: true)
+                    .rotationEffect(.degrees(3))
+                    .frame(maxWidth: .infinity)
+                    .storyEnter(.rise)
+                Spacer(minLength: 10)
+                Text(w.book.title).storyDisplay(40)
+                Text(StoryMath.brand(w.reasons.first?.text ?? "Neither of you usually reads this.")).storyLine(18).padding(.top, 10)
+                HStack(spacing: 10) {
+                    Button("Take the risk") { act.addToTBR([w.book]) }
+                        .buttonStyle(StoryButtonStyle(ground: .ink))
+                    Button("Not this time", action: act.next)
+                        .buttonStyle(StoryButtonStyle(ground: .ink, solid: false))
                 }
-                .padding(.top, 16)
-                Spacer()
-                PBFade(delay: 1.2) {
-                    HStack(spacing: 10) {
-                        FZPill(title: "Take the risk", light: true) { act.addToTBR([w.book]) }
-                        FZPill(title: "Not this time", light: true) { act.next() }
-                    }
-                }
+                .padding(.top, 20)
             }
         }
-    }
-
-    /// Titles set as the image: two or three short lines, uppercase.
-    private func titleLines(_ title: String) -> [String] {
-        let words = title.uppercased().split(separator: " ").map(String.init)
-        var lines: [String] = []
-        var current = ""
-        for word in words {
-            if !current.isEmpty && current.count + word.count + 1 > 10 {
-                lines.append(current)
-                current = word
-            } else {
-                current = current.isEmpty ? word : current + " " + word
-            }
-        }
-        if !current.isEmpty { lines.append(current) }
-        return Array(lines.prefix(4))
     }
 }
 
-// MARK: - 10 Verdict
+// MARK: - F6 Verdict
 
 private struct VerdictPage: View {
     let s: FusionStory
-    let n: Int, of: Int
     let act: FusionActions
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var stamped = false
+
     var body: some View {
-        FZScreen {
-            RunHead(n: n, of: of)
-            Spacer()
-            PBRise(delay: 0.3) {
-                verdictText
-                    .font(FZ.heading(44))
-                    .tracking(FZ.tracking(44))
-                    .foregroundStyle(FZ.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("The verdict").storyKicker()
+            Text("\(StoryMath.duoName(s.score)).").storyDisplay(92, leading: 0.88).padding(.top, 22)
+            HStack {
+                Overprint(score: s.score, diameter: 120, me: s.me, them: s.them, meet: false, face: 34, ring: StoryGround.paper.bg)
+                Spacer()
+                Text("\(s.score)%")
+                    .font(.geist(30, .black)).tracking(-0.9)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.foreground, lineWidth: 3))
+                    .rotationEffect(.degrees(-4))
+                    .scaleEffect(stamped || reduceMotion ? 1 : 1.35)
+                    .opacity(stamped || reduceMotion ? 1 : 0)
             }
-            FZRule(delay: 0.76).padding(.top, 26)
-            PBFade(delay: 0.84) { FZBody(text: s.verdictSub, size: 15) }.padding(.top, 18)
-            Spacer()
-            PBFade(delay: 0.98) {
-                HStack(spacing: 9) {
-                    FZPill(title: "Explore your Fusion", solid: true) { act.explore() }
-                    FZPill(title: "Share", fullWidth: false) { act.share() }
-                }
+            .padding(.top, 22)
+            Text(StoryMath.brand(s.verdict)).storyLine().padding(.top, 22)
+            if !s.verdictSub.isEmpty {
+                Text(StoryMath.brand(s.verdictSub)).storyLine(16).opacity(0.72).padding(.top, 6)
+            }
+            Text("Bookends 80+ · Shelf mates 60–79 · Friendly rivals 40–59 · Opposite shelves").storyKicker().padding(.top, 14)
+            Spacer(minLength: 10)
+            VStack(spacing: 10) {
+                Button("Share our card", action: act.share).buttonStyle(StoryButtonStyle(ground: .paper))
+                Button("Explore your Fusion", action: act.explore).buttonStyle(StoryButtonStyle(ground: .paper, solid: false))
+                Button("Fuse with someone else", action: act.fuseAnother)
+                    .font(.geist(15, .semibold))
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 34)
             }
         }
-    }
-
-    /// The last word lands in the accent.
-    private var verdictText: Text {
-        let words = s.verdict.split(separator: " ").map(String.init)
-        guard let last = words.last else { return Text("") }
-        let head = words.dropLast().joined(separator: " ")
-        return Text(head.isEmpty ? "" : head + " ") + Text(last).foregroundColor(FZ.accent)
+        .onAppear {
+            withAnimation(.spring(duration: 0.55, bounce: 0.45).delay(0.25)) { stamped = true }
+        }
+        .sensoryFeedback(.impact(weight: .heavy), trigger: stamped)
     }
 }

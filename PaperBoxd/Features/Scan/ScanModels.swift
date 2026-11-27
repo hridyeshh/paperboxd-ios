@@ -262,54 +262,8 @@ enum ScanService {
         }
     }
 
-    /// Best-effort title for a scanned ISBN, to show on the confirmation card.
-    static func lookupTitle(isbn: String) async -> String? {
-        (try? await search(query: isbn))?.first?.title
-    }
-}
-
-// MARK: - Cover swatch
-
-/// Book cover — real artwork via the backend `cover_url` when present, otherwise a
-/// tinted spine with the title set in serif.
-struct BookCoverSwatch: View {
-    let result: ScanResult
-    var width: CGFloat = 38
-
-    var body: some View {
-        Group {
-            if let raw = result.coverURL,
-               let url = URL(string: raw.replacingOccurrences(of: "http://", with: "https://")) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        swatch
-                    }
-                }
-            } else {
-                swatch
-            }
-        }
-        .frame(width: width, height: width * 1.46)
-        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
-        )
-    }
-
-    private var swatch: some View {
-        RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .fill(result.coverColor)
-            .overlay(
-                Text(result.title)
-                    .font(.system(size: width * 0.17, weight: .semibold, design: .serif))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.7)
-                    .padding(width * 0.12)
-            )
+    /// Best-effort book (title, cover) for a scanned ISBN, for the confirmation card.
+    static func lookupBook(isbn: String) async -> ScanSearchHit? {
+        (try? await search(query: isbn))?.first
     }
 }

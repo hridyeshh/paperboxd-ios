@@ -1,60 +1,71 @@
-import Combine
 import SwiftUI
 
-/// The paper front door: Welcome, Register, Login and the one-time code all
-/// share the onboarding ground, and every page change runs `PageDissolve`.
+/// The front door as a native stack: Welcome is the root; sign in and create
+/// account share one pushed page and swap in place (crossfade + 12 pt rise);
+/// the one-time code pushes over sign in. Back and the edge swipe come free.
 struct AuthContainerView: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var viewModel = AuthViewModel()
 
-    var body: some View {
-        ZStack {
-            BK.paper.ignoresSafeArea()
+    private enum Route: Hashable { case form, code }
 
-            content
-                .animation(.easeInOut(duration: 0.25), value: viewModel.mode)
+    var body: some View {
+        NavigationStack(path: path) {
+            WelcomeView(viewModel: viewModel)
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .form: AuthFormPage(viewModel: viewModel)
+                    case .code: OTPView(viewModel: viewModel)
+                    }
+                }
         }
-        .preferredColorScheme(.light)
-        // `$mode` publishes before the new value lands, so the old page is
-        // still on screen: burn it away, or un-burn the page we're going back to.
-        .onReceive(viewModel.$mode.removeDuplicates().dropFirst()) { next in
-            PageDissolve.cover(reverse: next.depth < viewModel.mode.depth)
-        }
+        .tint(Color.ink)
+        // The wall is night, so its status bar is light; lifts as soon as a form pushes.
+        .preference(key: NightWindowPreferenceKey.self, value: viewModel.mode == .welcome)
         .onAppear {
             viewModel.onAuthSuccess = { [weak appState] token, user, refreshToken in
+                UINotificationFeedbackGenerator().notificationOccurred(.success) // the page leaves with it
                 appState?.signedIn(token: token, user: user, refreshToken: refreshToken)
             }
         }
     }
 
-    @ViewBuilder
-    private var content: some View {
-        switch viewModel.mode {
-        case .welcome:
-            WelcomeView(viewModel: viewModel).transition(pageTransition)
-        case .login:
-            LoginView(viewModel: viewModel).transition(pageTransition)
-        case .loginOTP:
-            OTPView(viewModel: viewModel).transition(pageTransition)
-        case .register:
-            RegisterView(viewModel: viewModel).transition(pageTransition)
+    /// The stack mirrors `viewModel.mode`; a back tap or swipe writes the
+    /// shallower mode back.
+    private var path: Binding<[Route]> {
+        Binding {
+            switch viewModel.mode {
+            case .welcome: []
+            case .login, .register: [.form]
+            case .loginOTP: [.form, .code]
+            }
+        } set: { newPath in
+            if newPath.isEmpty {
+                viewModel.switchTo(.welcome)
+            } else if newPath.count == 1, viewModel.mode == .loginOTP {
+                viewModel.switchTo(.login)
+            }
         }
     }
-
-    /// The swap underneath the dissolve is instant so the effect only ever
-    /// shows whole pages. Reduce Motion skips the dissolve, so fade instead.
-    private var pageTransition: AnyTransition { reduceMotion ? .opacity : .identity }
 }
 
-private extension AuthMode {
-    /// How deep into the front door a page sits; heading back up plays the
-    /// dissolve in reverse.
-    var depth: Int {
-        switch self {
-        case .welcome: 0
-        case .login, .register: 1
-        case .loginOTP: 2
+/// Sign in ↔ create account, swapped in place.
+private struct AuthFormPage: View {
+    @ObservedObject var viewModel: AuthViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if viewModel.mode == .register {
+                RegisterView(viewModel: viewModel).transition(swap)
+            } else {
+                LoginView(viewModel: viewModel).transition(swap)
+            }
         }
+        .animation(reduceMotion ? .easeInOut(duration: CW.d2) : .cwOut(CW.d3), value: viewModel.mode == .register)
+    }
+
+    private var swap: AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity)
     }
 }

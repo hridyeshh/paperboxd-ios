@@ -54,42 +54,41 @@ struct DiaryEntryDetailView: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         // The app is light-only; sheets don't inherit the root's scheme.
-        .preferredColorScheme(.light)
     }
 
     private var threadScroll: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(thread.enumerated()), id: \.element.id) { idx, item in
+                    RootThought(entry: root, viewer: viewer, threadLabel: isThread ? "1/\(thread.count)" : nil,
+                                onShare: { shareTarget = ShareTarget(entry: root, label: isThread ? "1/\(thread.count)" : nil) })
+                    ForEach(Array(thread.enumerated()).dropFirst(), id: \.element.id) { idx, item in
                         threadItem(item, at: idx)
                     }
                     if isLoading && thread.count == 1 {
                         PBSpinner().frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
-                    if isOwnThread {
-                        composer.id("composer")
-                    }
+                    Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 40)
+                .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: scrollToComposer) { _, go in
                 guard go else { return }
-                withAnimation { proxy.scrollTo("composer", anchor: .bottom) }
+                withAnimation { proxy.scrollTo("end", anchor: .bottom) }
                 scrollToComposer = false
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isOwnThread { composer }
         }
     }
 
     private func threadItem(_ item: DiaryEntry, at idx: Int) -> ThreadItem {
-        let label: String? = isThread ? "\(idx + 1)/\(thread.count)" : nil
+        let label = "\(idx + 1)/\(thread.count)"
         return ThreadItem(
             entry: item,
-            isFirst: idx == 0,
-            joinsNext: idx < thread.count - 1 || isOwnThread,
+            label: label,
             viewer: viewer,
             onShare: { shareTarget = ShareTarget(entry: item, label: label) },
             onDelete: { deleteTarget = item },
@@ -99,18 +98,28 @@ struct DiaryEntryDetailView: View {
 
     private func chrome<V: View>(_ content: V) -> some View {
         content
-            .background(Color("Background").ignoresSafeArea())
+            .background(Color.paper.ignoresSafeArea())
             .navigationTitle(isThread ? "Thread" : "Thought")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.system(size: 13, weight: .bold))
-                    }
-                    .accessibilityLabel("Close")
-                    .tint(Color("TextPrimary"))
+                    Menu {
+                        if isOwnThread {
+                            Button(role: .destructive) { deleteTarget = root } label: {
+                                Label(isThread ? "Delete thread" : "Delete", systemImage: "trash")
+                            }
+                        } else {
+                            Button { reportTarget = root } label: { Label("Report", systemImage: "flag") }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
                 }
             }
+            .tint(Color.ink)
             .navigationDestination(for: String.self) { bookId in
                 BookDetailView(bookId: bookId, user: viewer)
             }
@@ -166,41 +175,48 @@ struct DiaryEntryDetailView: View {
 
     // MARK: - Composer
 
+    /// `ib-comp`: a round field and an ink send circle, pinned over the keyboard.
     private var composer: some View {
-        HStack(alignment: .top, spacing: 11) {
-            AvatarView(url: root.avatarURL, size: 40)
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Add to this thread…", text: $draft, axis: .vertical)
-                    .font(.system(size: 15.5, design: .serif))
-                    .lineLimit(1...8)
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            if composerFocused {
+                Text(root.isPrivate ? "Private, like the rest of the thread" : "Joins the thread under the same book")
+                    .cw(.caption).foregroundStyle(Color.muted)
+                    .padding(.leading, 16)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("", text: $draft, prompt: fieldPrompt("Add to this thread…"), axis: .vertical)
+                    .font(.geist(16, relativeTo: .body))
+                    .foregroundStyle(Color.ink)
+                    .tint(Color.ink)
+                    .lineLimit(1...6)
                     .focused($composerFocused)
-                    .padding(.top, 10)
-                HStack {
-                    Text(root.isPrivate ? "Private, like the rest of the thread" : "Joins the thread under the same book")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color("TextSecondary"))
-                    Spacer()
-                    Button {
-                        Task { await post() }
-                    } label: {
-                        Group {
-                            if isPosting { ProgressView().tint(.white) } else { Text("Post") }
-                        }
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color("Background"))
-                        .frame(minWidth: 56, minHeight: 32)
-                        .padding(.horizontal, 6)
-                        .background(Capsule().fill(Color("TextPrimary")))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 44)
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.line2, lineWidth: 1))
+                Button { Task { await post() } } label: {
+                    Group {
+                        if isPosting { PBSpinner(tint: .onInk) } else { Image(systemName: "arrow.right").font(.system(size: 16, weight: .semibold)) }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPosting)
-                    .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
+                    .foregroundStyle(Color.onInk)
+                    .frame(width: 40, height: 40)
+                    .background(Color.ink, in: Circle())
+                    .padding(2)
                 }
-                .padding(.top, 6)
-                .overlay(alignment: .top) { Rectangle().fill(Color("Border")).frame(height: 1) }
+                .buttonStyle(.plain)
+                .disabled(empty || isPosting)
+                .opacity(empty ? 0.4 : 1)
+                .accessibilityLabel("Post")
             }
         }
-        .padding(.top, 4)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(Color.paper)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+        .animation(.cwOut(CW.d2), value: composerFocused)
         .onAppear { if compose { composerFocused = true } }
     }
 
@@ -251,13 +267,125 @@ struct DiaryEntryDetailView: View {
     }
 }
 
-// MARK: - Thread item
+// MARK: - The thought (06)
 
+/// `th`: the book, stars and date, the words at 20/30, then Like · Repost ·
+/// Share to story between two hairlines.
+private struct RootThought: View {
+    let entry: DiaryEntry
+    let viewer: User
+    let threadLabel: String?
+    var onShare: () -> Void
+
+    @StateObject private var toggles: ThoughtToggles
+
+    init(entry: DiaryEntry, viewer: User, threadLabel: String?, onShare: @escaping () -> Void) {
+        self.entry = entry
+        self.viewer = viewer
+        self.threadLabel = threadLabel
+        self.onShare = onShare
+        _toggles = StateObject(wrappedValue: ThoughtToggles(entry))
+    }
+
+    private var isOwn: Bool { viewer.username?.lowercased() == entry.username.lowercased() }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !isOwn { ThoughtHeader(entry: entry) }
+            if let book = entry.book {
+                NavigationLink(value: book.id) {
+                    HStack(spacing: 10) {
+                        BookCoverView(url: book.coverURL, width: CW.coverS, cornerRadius: CW.coverRadius)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(book.title).cw(.headline).foregroundStyle(Color.ink).lineLimit(2)
+                            if !book.authorLine.isEmpty {
+                                Text(book.authorLine).cw(.footnote).foregroundStyle(Color.muted).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else if let t = entry.title, !t.isEmpty {
+                Text(t).cw(.headline).foregroundStyle(Color.ink)
+            }
+            HStack {
+                if let r = entry.rating, r > 0 {
+                    StarRow(rating: Double(r), size: 14)
+                        .accessibilityHidden(false)
+                        .accessibilityLabel("\(r) out of 5 stars")
+                }
+                Spacer(minLength: 8)
+                Text([threadLabel, ISO8601.parse(entry.createdAt)?.formatted(.dateTime.day().month(.abbreviated).year())]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(.geistMono(13, relativeTo: .footnote))
+                    .foregroundStyle(Color.muted)
+            }
+            Text(entry.plainText)
+                .font(.geist(20, relativeTo: .title3))
+                .tracking(-0.24)
+                .lineSpacing(10)
+                .foregroundStyle(Color.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            acts
+        }
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 8)
+        .alert("Couldn't repost", isPresented: Binding(get: { toggles.error != nil }, set: { if !$0 { toggles.error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(toggles.error ?? "")
+        }
+    }
+
+    private var acts: some View {
+        HStack(spacing: 18) {
+            act(toggles.isLiked ? "heart.fill" : "heart",
+                toggles.likesCount > 0 ? "\(toggles.likesCount)" : "Like",
+                mono: toggles.likesCount > 0,
+                label: toggles.isLiked ? "Unlike" : "Like") { Task { await toggles.toggleLike() } }
+            act("arrow.2.squarepath",
+                toggles.repostsCount > 0 ? "\(toggles.repostsCount)" : "Repost",
+                mono: toggles.repostsCount > 0,
+                on: toggles.isReposted,
+                label: toggles.isReposted ? "Undo repost" : "Repost") { Task { await toggles.toggleRepost() } }
+                .disabled(isOwn || entry.isPrivate)
+                .opacity(isOwn || entry.isPrivate ? 0.35 : 1)
+            act("square.and.arrow.up", "Share to story", label: "Share to story", action: onShare)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .overlay(alignment: .top) { Rectangle().fill(Color.line).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
+    }
+
+    private func act(_ icon: String, _ text: String, mono: Bool = false, on: Bool = false, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).contentTransition(.symbolEffect(.replace))
+                Text(text)
+                    .font(mono ? .geistMono(14, relativeTo: .subheadline) : .geist(14, relativeTo: .subheadline))
+                    .contentTransition(.numericText())
+            }
+            .font(.system(size: 15))
+            .foregroundStyle(on ? Color.ink : Color.ink2)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Follow-ups
+
+/// A later post in the thread: its place ("2/3"), the words, and the small
+/// action bar; delete or report from its own menu.
 private struct ThreadItem: View {
     let entry: DiaryEntry
-    let isFirst: Bool
-    /// Draw the line down to the next post (or the composer).
-    let joinsNext: Bool
+    let label: String
     let viewer: User
     var onShare: () -> Void
     var onDelete: () -> Void
@@ -265,11 +393,10 @@ private struct ThreadItem: View {
 
     @StateObject private var toggles: ThoughtToggles
 
-    init(entry: DiaryEntry, isFirst: Bool, joinsNext: Bool, viewer: User,
+    init(entry: DiaryEntry, label: String, viewer: User,
          onShare: @escaping () -> Void, onDelete: @escaping () -> Void, onReport: @escaping () -> Void) {
         self.entry = entry
-        self.isFirst = isFirst
-        self.joinsNext = joinsNext
+        self.label = label
         self.viewer = viewer
         self.onShare = onShare
         self.onDelete = onDelete
@@ -280,62 +407,36 @@ private struct ThreadItem: View {
     private var isOwn: Bool { viewer.username?.lowercased() == entry.username.lowercased() }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 11) {
-            VStack(spacing: 4) {
-                AvatarView(url: entry.avatarURL, size: 40)
-                if joinsNext {
-                    Rectangle()
-                        .fill(Color("Border"))
-                        .frame(width: 2)
-                        .frame(maxHeight: .infinity)
-                }
-            }
-            .frame(width: 40)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    ThoughtHeader(entry: entry)
-                    Menu {
-                        if isOwn {
-                            Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
-                        } else {
-                            Button(action: onReport) { Label("Report", systemImage: "flag") }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color("TextSecondary"))
-                            .frame(width: 32, height: 24)
-                            .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label).font(.geistMono(12, .medium, relativeTo: .caption)).foregroundStyle(Color.muted)
+                Text(ThoughtFormat.relative(entry.createdAt)).cw(.footnote).foregroundStyle(Color.muted)
+                Spacer()
+                Menu {
+                    if isOwn {
+                        Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
+                    } else {
+                        Button(action: onReport) { Label("Report", systemImage: "flag") }
                     }
-                    .accessibilityLabel("More")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.muted)
+                        .frame(width: 44, height: 32)
+                        .contentShape(Rectangle())
                 }
-
-                if isFirst, entry.book == nil, let t = entry.title, !t.isEmpty {
-                    Text(t)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color("TextPrimary"))
-                }
-
-                Text(entry.plainText)
-                    .font(.system(size: 16.5, design: .serif))
-                    .foregroundStyle(Color("TextPrimary"))
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-
-                if isFirst, let book = entry.book {
-                    NavigationLink(value: book.id) {
-                        ThoughtBookChip(entry: entry)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
-                }
-
-                ThoughtActionBar(entry: entry, isOwn: isOwn, toggles: toggles, onContinue: nil, onShare: onShare)
-                    .padding(.top, 2)
+                .accessibilityLabel("More")
             }
-            .padding(.bottom, 14)
+            Text(entry.plainText)
+                .font(.geist(17, relativeTo: .body))
+                .lineSpacing(7)
+                .foregroundStyle(Color.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            ThoughtActionBar(entry: entry, isOwn: isOwn, toggles: toggles, onContinue: nil, onShare: onShare)
         }
+        .padding(.horizontal, CW.gutter)
+        .padding(.top, 14)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1).padding(.horizontal, CW.gutter) }
     }
 }
