@@ -329,9 +329,11 @@ struct AnalyzingScreen: View {
             }
         }
         .sheet(isPresented: $showPaywall) {
+            // The scan flow sits over Ask Jazy, so closing it is "Ask Jazy now".
             PlusPaywallView(feature: .scan,
                             onUnlocked: { showPaywall = false; onRetry() },
-                            onDismiss: { showPaywall = false })
+                            onDismiss: { showPaywall = false },
+                            onAskJazy: { showPaywall = false; onClose() })
         }
     }
 

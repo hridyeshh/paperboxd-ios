@@ -16,14 +16,14 @@ import SwiftUI
 
 #Preview("Auth — Login only") {
     ZStack {
-        Color(red: 0.09, green: 0.09, blue: 0.09).ignoresSafeArea()
+        Color.paper.ignoresSafeArea()
         LoginView(viewModel: AuthViewModel())
     }
 }
 
 #Preview("Auth — Register") {
     ZStack {
-        Color(red: 0.09, green: 0.09, blue: 0.09).ignoresSafeArea()
+        Color.paper.ignoresSafeArea()
         RegisterView(viewModel: {
             let vm = AuthViewModel()
             vm.mode = .register

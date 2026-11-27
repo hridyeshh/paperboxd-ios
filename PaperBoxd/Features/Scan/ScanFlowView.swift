@@ -48,8 +48,8 @@ struct ScanFlowView: View {
         }
         // The camera is always night. Inside this full-screen cover the
         // preference scopes to the presentation (and sets a light status bar);
-        // Analyzing onwards follows the app, which is light until Phase 10.
-        .preferredColorScheme(stage == .scan ? .dark : .light)
+        // Analyzing onwards follows the app.
+        .preferredColorScheme(stage == .scan ? .dark : nil)
     }
 
     private var ground: Color {

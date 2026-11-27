@@ -48,55 +48,64 @@ enum SmartTBRService {
     }
 }
 
+/// Pushed from your own profile's TBR tab.
+struct SmartTBRRoute: Hashable {}
+
+/// AppPlus 05: Jazy orders your own pile — My next 5 with one reason each,
+/// then the books untouched for a year. Plus-only: the taste paywall opens
+/// when the server says so.
 struct SmartTBRView: View {
     let user: User
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openJazy) private var openJazy
 
     @State private var data: SmartTBRResponse?
-    @State private var errorMessage: String?
+    @State private var failed = false
     @State private var showPaywall = false
-    @State private var openBook: OpenBook?
-    /// Books answered on the stale list this session, so the row reads as done.
+    @State private var askJazyAfterPaywall = false
+    /// Rows answered this session (book id → "Moved to Reading", "Kept", "Removed").
     @State private var settled: [String: String] = [:]
+    /// Keep and Remove wait out the Undo window before they're sent.
+    @State private var pending: [String: Task<Void, Never>] = [:]
 
     var body: some View {
-        ZStack {
-            SK.bg.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    if let data {
-                        if data.total == 0 {
-                            empty("Nothing on your TBR yet. Add a few books and Jazy will order them.")
-                        } else {
-                            content(data)
-                        }
-                    } else if let errorMessage {
-                        empty(errorMessage)
-                    } else {
-                        HStack { ProgressView().tint(SK.ink); MonoLabel(text: "Reading your shelf", size: 10, tracking: 1.6, color: SK.faint) }
-                            .frame(maxWidth: .infinity, minHeight: 200)
-                    }
+        ScrollView {
+            if let data {
+                if data.total == 0 {
+                    CalmState(.empty(title: "Nothing on your TBR yet.",
+                                     message: "Add a few books and Jazy will order them."))
+                        .padding(.top, 40)
+                } else {
+                    content(data)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 40)
+            } else if failed {
+                CalmState(.error { failed = false; Task { await load() } })
+                    .padding(.horizontal, CW.gutter)
+                    .padding(.top, 16)
+            } else {
+                HStack(spacing: 8) {
+                    PBSpinner()
+                    Text("Reading your shelf").cw(.label).foregroundStyle(Color.muted)
+                }
+                .frame(maxWidth: .infinity, minHeight: 240)
             }
         }
-        .sheet(isPresented: $showPaywall) {
-            PlusPaywallView(feature: .taste, onUnlocked: { showPaywall = false; Task { await load() } },
-                            onDismiss: { showPaywall = false; dismiss() })
-        }
-        .fullScreenCover(item: $openBook) { open in
-            NavigationStack {
-                BookDetailView(bookId: open.id, user: user)
-                    .navigationDestination(for: String.self) { BookDetailView(bookId: $0, user: user) }
-                    .navigationDestination(for: AuthorNav.self) { AuthorDetailView(nav: $0) }
-            }
-            // Covers sit above MainTabView's overlay; celebrations need their own.
-            .overlay { CelebrationOverlayView() }
+        .background(Color.paper.ignoresSafeArea())
+        .navigationTitle("Smart TBR · Plus")
+        .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.selection, trigger: settled)
+        .sheet(isPresented: $showPaywall, onDismiss: {
+            // Jazy's cover can only rise once this sheet is gone.
+            if askJazyAfterPaywall { askJazyAfterPaywall = false; openJazy("") }
+        }) {
+            PlusPaywallView(feature: .taste,
+                            onUnlocked: { showPaywall = false; Task { await load() } },
+                            onDismiss: { showPaywall = false; dismiss() },
+                            onAskJazy: { askJazyAfterPaywall = true; showPaywall = false; Task { await load() } })
         }
         .task {
-            Analytics.track("premium_feature_viewed", metadata: ["feature": "smart_tbr"])
+            // Reruns when a pushed book pops back, so a shelf change shows.
+            if data == nil { Analytics.track("premium_feature_viewed", metadata: ["feature": "smart_tbr"]) }
             await load()
         }
     }
@@ -104,186 +113,131 @@ struct SmartTBRView: View {
     private func load() async {
         do {
             data = try await SmartTBRService.load()
+            failed = false
         } catch {
             if case .subscriptionRequired = error as? APIError {
-                withAnimation(.easeInOut(duration: 0.2)) { showPaywall = true }
-            } else {
-                errorMessage = (error as? APIError)?.errorDescription ?? "Shelf jammed — try again"
+                showPaywall = true
+            } else if data == nil {
+                failed = true
             }
         }
     }
 
     // MARK: - Pieces
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                MonoLabel(text: "Smart TBR · Plus", size: 9.5, tracking: 2.2, color: SK.faint)
-                Spacer()
-                Button(action: { dismiss() }) {
-                    Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(SK.ink)
-                        .frame(width: 32, height: 32)
-                        .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 1.5))
+    @ViewBuilder private func content(_ data: SmartTBRResponse) -> some View {
+        let next = data.queue.isEmpty ? (data.next.map { [$0] } ?? []) : data.queue
+        let stale = data.buckets["stale"] ?? []
+        VStack(alignment: .leading, spacing: 0) {
+            if !next.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Top of your shelf").cw(.label).foregroundStyle(Color.muted)
+                    Text("Read this next.").cw(.title2).foregroundStyle(Color.ink)
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+                ForEach(Array(next.enumerated()), id: \.element.id) { i, item in
+                    row(item, number: i + 1, why: item.reason ?? item.lines.joined(separator: " · ")) {
+                        Button("Start reading") {
+                            settled[item.id] = "Moved to Reading"
+                            Task { await SmartTBRService.startReading(username: user.username ?? "", bookID: item.id) }
+                        }
+                        .buttonStyle(CWButtonStyle(kind: .ink, size: .sm))
+                    }
+                }
+            }
+            if !stale.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Still want these?").cw(.label).foregroundStyle(Color.muted)
+                    Text("Untouched for a year. Keep, or let them go.").cw(.footnote).foregroundStyle(Color.muted)
+                }
+                .padding(.horizontal, CW.gutter)
+                .padding(.top, 18)
+                .padding(.bottom, 6)
+                ForEach(Array(stale.enumerated()), id: \.element.id) { i, item in
+                    row(item, number: next.count + i + 1, why: item.lines.first ?? "") {
+                        Button("Keep") {
+                            settle(item.id, "Kept") { await SmartTBRService.keep(bookID: item.id) }
+                        }
+                        .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
+                        Button("Remove") {
+                            settle(item.id, "Removed") {
+                                await SmartTBRService.remove(username: user.username ?? "", bookID: item.id)
+                            }
+                        }
+                        .buttonStyle(CWButtonStyle(kind: .line, size: .sm))
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 24)
+    }
+
+    /// `tb-row`: mono number, cover, title, one reason, then the row's
+    /// buttons — or what was done, with Undo while it can still be taken back.
+    private func row<Actions: View>(_ item: SmartTBRItem, number: Int, why: String,
+                                    @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(String(format: "%02d", number))
+                .font(.geistMono(14, .semibold, relativeTo: .subheadline))
+                .foregroundStyle(Color.muted)
+                .frame(width: 28, alignment: .leading)
+                .accessibilityHidden(true)
+            NavigationLink(value: item.id) {
+                BookCoverView(url: item.coverURL, width: 56, cornerRadius: CW.coverRadius,
+                              title: item.title, author: item.authors.first)
+            }
+            .buttonStyle(.plain)
+            .bookZoomSource(item.id)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                NavigationLink(value: item.id) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.title).font(.geist(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Color.ink)
+                        if !why.isEmpty {
+                            Text(why).font(.geist(13, relativeTo: .footnote)).foregroundStyle(Color.ink2)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .buttonStyle(.plain)
+                HStack(spacing: 6) {
+                    if let done = settled[item.id] {
+                        Text(done).cw(.label).foregroundStyle(Color.muted)
+                        if pending[item.id] != nil {
+                            Button("Undo") { undo(item.id) }
+                                .buttonStyle(CWButtonStyle(kind: .plain, size: .sm))
+                        }
+                    } else {
+                        actions()
+                    }
+                }
+                .frame(minHeight: 36)
+                .padding(.top, 4)
             }
-            Text("Read this next.")
-                .font(PB.serif(30, .semibold))
-                .foregroundStyle(SK.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.top, 24)
-        .padding(.bottom, 18)
+        .padding(.vertical, 12)
+        .padding(.horizontal, CW.gutter)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.line).frame(height: 1) }
     }
 
-    @ViewBuilder private func content(_ data: SmartTBRResponse) -> some View {
-        if let next = data.next {
-            nextCard(next)
-        }
-        if data.queue.count > 1 {
-            section("My next 5") {
-                ForEach(Array(data.queue.enumerated()), id: \.element.id) { i, item in
-                    row(item, index: i + 1)
-                }
-            }
-        }
-        if let soon = data.buckets["read_soon"], !soon.isEmpty {
-            section("Read soon") { ForEach(soon) { row($0) } }
-        }
-        if let maybe = data.buckets["maybe"], !maybe.isEmpty {
-            section("Maybe") { ForEach(maybe) { row($0) } }
-        }
-        if let stale = data.buckets["stale"], !stale.isEmpty {
-            section("Still want these?", note: "Untouched for a year. Keep, or let them go.") {
-                ForEach(stale) { staleRow($0) }
-            }
+    /// The row reads as done at once; the call goes out when Undo expires.
+    private func settle(_ id: String, _ label: String, send: @escaping () async -> Void) {
+        settled[id] = label
+        pending[id] = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            await send()
+            pending[id] = nil
         }
     }
 
-    private func nextCard(_ item: SmartTBRItem) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 16) {
-                cover(item, width: 84)
-                VStack(alignment: .leading, spacing: 6) {
-                    MonoLabel(text: item.confidence ?? "Top of your shelf", size: 9, tracking: 1.6, color: SK.accent)
-                    Text(item.title).font(PB.serif(21, .semibold)).foregroundStyle(SK.ink).lineLimit(3)
-                    Text(item.authors.joined(separator: ", ")).font(.system(size: 12.5)).foregroundStyle(SK.sub)
-                }
-            }
-            if let reason = item.reason, !reason.isEmpty {
-                Text(reason).font(PB.serifItalic(15)).foregroundStyle(SK.ink).lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
-            }
-            ForEach(item.lines, id: \.self) { line in
-                MonoLabel(text: line, size: 9.5, tracking: 1.2, color: SK.sub).padding(.top, 6)
-            }
-            HStack(spacing: 10) {
-                Button {
-                    Task { await SmartTBRService.startReading(username: user.username ?? "", bookID: item.id); await load() }
-                } label: {
-                    MonoLabel(text: "Start reading", size: 11, tracking: 1.4, color: SK.panel, weight: .semibold)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                }
-                .buttonStyle(BrutalButtonStyle(fill: SK.ink, shadowColor: SK.ink.opacity(0.78), border: SK.ink, borderWidth: 2, offset: 4))
-                Button { openBook = OpenBook(id: item.id) } label: {
-                    MonoLabel(text: "Open", size: 11, tracking: 1.4, color: SK.ink, weight: .semibold)
-                        .frame(minWidth: 90, minHeight: 46)
-                }
-                .buttonStyle(BrutalButtonStyle(fill: SK.panel, shadowColor: SK.ink.opacity(0.78), border: SK.ink, borderWidth: 2, offset: 4))
-            }
-            .padding(.top, 18)
-            .padding(.trailing, 4)
-            .padding(.bottom, 4)
-        }
-        .padding(18)
-        .background(SK.panel)
-        .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 2))
-        .background(Rectangle().fill(SK.ink).offset(x: 5, y: 5))
-        .padding(.trailing, 5)
-        .padding(.bottom, 24)
-    }
-
-    private func section<Content: View>(_ title: String, note: String? = nil, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MonoLabel(text: title, size: 10, tracking: 2, color: SK.ink, weight: .semibold)
-            if let note {
-                Text(note).font(.system(size: 12.5)).foregroundStyle(SK.sub).padding(.top, 4)
-            }
-            Rectangle().fill(SK.ink).frame(height: 2).padding(.top, 8)
-            content()
-        }
-        .padding(.bottom, 24)
-    }
-
-    private func row(_ item: SmartTBRItem, index: Int? = nil) -> some View {
-        Button { openBook = OpenBook(id: item.id) } label: {
-            HStack(spacing: 12) {
-                if let index {
-                    MonoLabel(text: String(format: "%02d", index), size: 10, tracking: 1, color: SK.faint)
-                }
-                cover(item, width: 34)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).font(PB.serif(15, .semibold)).foregroundStyle(SK.ink).lineLimit(1)
-                    Text((item.lines.first ?? item.authors.joined(separator: ", ")))
-                        .font(.system(size: 11.5)).foregroundStyle(SK.sub).lineLimit(1)
-                }
-                Spacer()
-                if let c = item.confidence { MonoLabel(text: c, size: 8.5, tracking: 1.2, color: SK.faint) }
-            }
-            .padding(.vertical, 10)
-            .overlay(alignment: .bottom) { Rectangle().fill(SK.ink.opacity(0.12)).frame(height: 1) }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func staleRow(_ item: SmartTBRItem) -> some View {
-        HStack(spacing: 12) {
-            cover(item, width: 34)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(PB.serif(15, .semibold)).foregroundStyle(SK.ink).lineLimit(1)
-                Text(item.lines.first ?? "").font(.system(size: 11.5)).foregroundStyle(SK.sub).lineLimit(1)
-            }
-            Spacer()
-            if let answer = settled[item.id] {
-                MonoLabel(text: answer, size: 9, tracking: 1.4, color: SK.faint)
-            } else {
-                Button("Keep") {
-                    settled[item.id] = "Kept"
-                    Task { await SmartTBRService.keep(bookID: item.id) }
-                }
-                Button("Remove") {
-                    settled[item.id] = "Removed"
-                    Task { await SmartTBRService.remove(username: user.username ?? "", bookID: item.id) }
-                }
-                .foregroundStyle(SK.accent)
-            }
-        }
-        .font(PB.mono(10, .semibold))
-        .foregroundStyle(SK.ink)
-        .padding(.vertical, 10)
-        .overlay(alignment: .bottom) { Rectangle().fill(SK.ink.opacity(0.12)).frame(height: 1) }
-    }
-
-    @ViewBuilder private func cover(_ item: SmartTBRItem, width: CGFloat) -> some View {
-        Group {
-            if let raw = item.coverURL, let url = URL(string: raw) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { SK.coverGradient }
-                }
-            } else {
-                SK.coverGradient
-            }
-        }
-        .frame(width: width, height: width * 1.5)
-        .clipped()
-        .overlay(Rectangle().strokeBorder(SK.ink, lineWidth: 1.5))
-    }
-
-    private func empty(_ text: String) -> some View {
-        Text(text).font(.system(size: 14)).foregroundStyle(SK.sub)
-            .frame(maxWidth: .infinity, minHeight: 200)
-            .multilineTextAlignment(.center)
+    private func undo(_ id: String) {
+        pending[id]?.cancel()
+        pending[id] = nil
+        settled[id] = nil
     }
 }
-
-/// fullScreenCover(item:) needs Identifiable; a bare String is not.
-private struct OpenBook: Identifiable { let id: String }

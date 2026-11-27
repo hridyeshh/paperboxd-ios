@@ -3,7 +3,7 @@ import Foundation
 
 enum ProfileTab: String, CaseIterable {
     case bookshelf = "Bookshelf"
-    // Raw value is the dock label (ProfileDockView renders `tab.rawValue`);
+    // Raw value is the segment label;
     // identity is the case itself, so renaming the label is display-only.
     case diary = "Thoughts"
     case lists = "Lists"

@@ -25,7 +25,6 @@ struct ProfileView: View {
     @StateObject private var wrappedShelf = WrappedShelfModel()
     /// The Wrapped volume opened from the card; a nil month is the one being written.
     @State private var openWrapped: WrappedOpen?
-    @State private var showSmartTBR = false
     @State private var showLevelSheet = false
     @State private var showReportUser = false
     @State private var showBlockConfirm = false
@@ -64,6 +63,7 @@ struct ProfileView: View {
             }
             .navigationDestination(for: FullList.self) { fullListPage($0) }
             .navigationDestination(for: DiaryRoute.self) { _ in DiaryView(user: vm.viewerUser) }
+            .navigationDestination(for: SmartTBRRoute.self) { _ in SmartTBRView(user: vm.viewerUser) }
             .cwToast($vm.toastMessage)
             .sensoryFeedback(trigger: vm.profile?.isFollowing) { old, new in
                 old == false && new == true ? .success : nil
@@ -147,9 +147,6 @@ struct ProfileView: View {
             .sheet(item: $sendRef) { SendSheetView(attachment: $0) }
             .sheet(isPresented: $showFusion, onDismiss: { Task { await fusions.load() } }) {
                 FusionCreateSheet(model: fusions)
-            }
-            .fullScreenCover(isPresented: $showSmartTBR) {
-                SmartTBRView(user: vm.viewerUser)
             }
             .confirmationDialog("Unfollow @\(vm.profileUsername)?", isPresented: $showUnfollowConfirm, titleVisibility: .visible) {
                 Button("Unfollow", role: .destructive) { Task { await vm.toggleFollow() } }
@@ -448,7 +445,7 @@ struct ProfileView: View {
             VStack(alignment: .leading, spacing: 0) {
                 // Smart TBR — own profile only; Jazy picks from your own pile.
                 if vm.isOwnProfile && !vm.tbrItems.isEmpty {
-                    Button { showSmartTBR = true } label: {
+                    NavigationLink(value: SmartTBRRoute()) {
                         HStack(spacing: 12) {
                             PipGlyph(blink: false, gaze: 0, excited: false, thinking: false)
                                 .pipSized(26)

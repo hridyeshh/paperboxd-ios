@@ -89,6 +89,8 @@ struct BookCoverView: View {
                 .multilineTextAlignment(.leading)
                 .padding(EdgeInsets(top: w * 0.12, leading: 7 + w * 0.09, bottom: w * 0.10, trailing: w * 0.09))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // Printed on the cover, so it scales with the cover, not with Dynamic Type.
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             }
         }
     }

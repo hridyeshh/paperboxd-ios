@@ -1,30 +1,7 @@
 import SwiftUI
 
-/// Older shared kit. Its fonts now point at Geist / Geist Mono and its parts
-/// render Cover Wall, so every caller is reskinned until screen phases move
-/// them onto Theme.swift directly.
-enum PB {
-    // MARK: - Palette (no Cover Wall equivalent; screen phases replace these)
-
-    static let terracotta = Color(red: 0.851, green: 0.467, blue: 0.341)
-    static let terracottaDeep = Color(red: 0.420, green: 0.208, blue: 0.125)
-    static let likeRed = Color(red: 0.843, green: 0.157, blue: 0.180)
-    static var avatarGradient: LinearGradient {
-        LinearGradient(colors: [terracotta, terracottaDeep],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-
-    // MARK: - Fonts
-
-    // ponytail: alias until Phase 10 deletes it — the Wordmark face (Geist 600).
-    static func wordmark(_ size: CGFloat) -> Font { .geist(size, .semibold) }
-    // ponytail: alias until Phase 10 deletes it — Cover Wall has no serif.
-    static func serif(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font { .geist(size, weight) }
-    // ponytail: alias until Phase 10 deletes it — Cover Wall has no italic.
-    static func serifItalic(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .geist(size, weight) }
-    // ponytail: alias until Phase 10 deletes it.
-    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .geistMono(size, weight) }
-}
+/// Cover Wall's small shared pieces: the label, section header, See all and
+/// the loading sheen.
 
 // MARK: - Eyebrow (the mono label)
 
@@ -85,31 +62,6 @@ struct SeeAllButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Pill button (Follow / Edit / Message)
-
-/// ponytail: alias until Phase 10 deletes it. Every style renders the Cover
-/// Wall button: primary/brutalPrimary = ink, ghost/brutalGhost = line.
-struct PillButton: View {
-    enum Style { case primary, ghost, brutalPrimary, brutalGhost }
-    let title: String
-    var systemImage: String? = nil
-    var style: Style = .primary
-    var loading: Bool = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title)
-                if let icon = systemImage { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
-            }
-        }
-        .buttonStyle(CWButtonStyle(kind: style == .primary || style == .brutalPrimary ? .ink : .line,
-                                   size: .md, fullWidth: true, loading: loading))
-        .disabled(loading)
     }
 }
 

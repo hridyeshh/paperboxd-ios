@@ -21,8 +21,8 @@ final class ScanGameScene: SKScene, SKPhysicsContactDelegate {
 
     // MARK: - Palette
 
-    /// Set by the host before presentation; light until the Phase 10 dark pass.
-    var dark = false
+    /// The view's appearance; colours resolve once the scene is on screen.
+    var dark: Bool { view?.traitCollection.userInterfaceStyle == .dark }
 
     /// The canvas card's surface; ink paddle, ball and text; cover-palette spines.
     private var groundColor: SKColor { skToken(.surface, dark: dark) }

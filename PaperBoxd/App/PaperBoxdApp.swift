@@ -28,9 +28,8 @@ struct PaperBoxdApp: App {
         WindowGroup {
             rootView
                 .environmentObject(appState)
-                // Light only until Phase 10's dark pass; colour sets already carry Dark.
-                // The sign-in wall asks for a night window so its status bar reads.
-                .preferredColorScheme(nightWindow ? .dark : .light)
+                // Follows the system; the sign-in wall asks for a night window so its status bar reads.
+                .preferredColorScheme(nightWindow ? .dark : nil)
                 .onPreferenceChange(NightWindowPreferenceKey.self) { nightWindow = $0 }
                 .font(CWType.body.font)
                 .background(Color.paper.ignoresSafeArea())

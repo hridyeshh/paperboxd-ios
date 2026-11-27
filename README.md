@@ -55,7 +55,7 @@ This is the iOS surface of PaperBoxd. It talks to the Go backend over REST/JSON 
 | Bundle ID | `com.paperboxd.PaperBoxd` |
 | Third-party deps | **none** — no Swift packages, no pods (see [Dependencies](#dependencies)) |
 
-**Design stance:** paper and ink, everywhere. The window still boots dark (`UIWindow.appearance().overrideUserInterfaceStyle = .dark`) so the splash has a dark ground, but every screen a reader actually uses — auth, onboarding, Home, Search, Leaderboard, Profile, Book Detail, Write, Settings, Jazy, Scan, Wrapped — opts into `.preferredColorScheme(.light)` and draws the light brutalist kit from the "brutalist mobile" prototypes in the design-elements repo. The asset catalog carries a light appearance with the same hexes, so anything that falls back to catalog colors resolves to paper too.
+**Design stance:** Cover Wall — paper and ink, and the covers carry all the colour (see [Design System](#design-system)). The app follows the system appearance (light and dark), set once at the root (`PaperBoxdApp`); night areas such as the camera use `.environment(\.colorScheme, .dark)`, and Pip stays the white button in both.
 
 ---
 
@@ -155,7 +155,7 @@ PaperBoxd/
 │   ├── PaperBoxdApp.swift          # @main — window setup, root switch
 │   ├── AppState.swift              # Root state machine + bootstrap
 │   ├── MainTabView.swift           # Tab container, dock, Pip, celebrations
-│   └── HideDockPreference.swift    # PreferenceKey that lets a child hide the dock
+│   └── ShellChrome.swift           # DockModel, hidesBottomDock(), cwToast, zoom scope
 ├── Config/
 │   └── Config.swift                # Backend URL, user agent, keychain service, OAuth client ID
 ├── Network/
@@ -183,22 +183,22 @@ PaperBoxd/
 |---|---|
 | `Auth/` | `AuthContainerView`, `LoginView`, `RegisterView`, `OTPView`, `AuthViewModel`, `PaperFields`, `LegalSheetView`, `LegalText` |
 | `Author/` | `AuthorDetailView` — portrait, Wikipedia blurb, and the books PaperBoxd holds by them |
-| `BookDetail/` | `BookDetailView` + VM, `BookActionButton`, `PageProgressView`, `RateReviewSheet`, `BrutalKit` (light-mode token kit) |
+| `BookDetail/` | `BookDetailView` + VM, `BookSheets` (shelve, rate, review, log pages), `FinishSheet`, `PageProgressView`, `ReadNowSection`, `GutenbergReaderView` |
 | `Diary/` | `DiaryView`, `DiaryEntryDetailView`, `DiaryViewModel` |
-| `Fusion/` | `FusionRootView`, `FusionPlayerView`, `FusionChapters`, `FusionKit`, `FusionsSection` — see [Fusion](#fusion) |
-| `Home/` | `HomeView` + VM, `MasonryGridView`, `BookCardView`, `FriendActivityPopup`, `NotificationsView` |
+| `Fusion/` | `FusionRootView`, `FusionPlayerView`, `FusionChapters`, `FusionsSection` — see [Fusion](#fusion) |
+| `Home/` | `HomeView` + VM, `FriendActivityPopup`, `NotificationsView` |
 | `Jazy/` | `JazyView`, `JazyResultsDeck`, `JazyService`, `JazyTasteGate` — see [Ask Jazy](#ask-jazy) |
 | `Leaderboard/` | `LeaderboardView` + VM (global / friends / per-dimension) |
 | `Onboarding/` | `OnboardingContainerView`, `OnboardingSteps`, `OnboardingAhaViews`, VM |
 | `Moderation/` | `ModerationService` — report content, block / unblock readers |
-| `Profile/` | `ProfileView` + VM, `ProfileHeaderView`, `ProfileGridView`, `ProfileDockView`, `ProfileTabMarks`, `ProfileLevelSheet`, `FollowListView`, `ListDetailView`, `EditProfileView`, `ReadingHeatmapView`, `ShareProfileSheet` |
+| `Profile/` | `ProfileView` + VM, `ProfileHeaderView`, `ProfileGridView`, `ProfileLevelSheet`, `FollowListView`, `ListDetailView`, `EditProfileView`, `ReadingHeatmapView`, `ShareProfileSheet` |
 | `Scan/` | The Scan & Know flow — 16 files, see [below](#scan--know) |
 | `Search/` | `SearchView` + VM, `BookSearchResultRow`, `UserSearchResultRow` |
 | `Settings/` | `SettingsView`, `DeleteAccountSheet`, `GoodreadsImportView` |
 | `Share/` | `BookShareCardView`, `BookShareSheet`, `ShareService` |
-| `Splash/` | `SplashView`, `SplashVideoView` + bundled `splash.mp4` |
-| `Wrapped/` | `WrappedView` + VM, `WrappedChapters`, `WrappedKit`, `WrappedEntryCard` — see [Monthly Wrapped](#monthly-wrapped) |
-| `Write/` | `WriteView` + VM, `RatingPickerView` |
+| `Splash/` | `SplashView`, `SplashVideoView` + bundled `splash-light.mp4` / `splash-dark.mp4` |
+| `Wrapped/` | `WrappedView` + VM, `WrappedChapters`, `WrappedEntryCard` — see [Monthly Wrapped](#monthly-wrapped) |
+| `Write/` | `WriteView` + VM, `AttachBookSheet` |
 
 ---
 
@@ -248,30 +248,17 @@ Any 401 from anywhere in the app causes `APIClient` to clear the keychain and po
 
 ## Navigation & The Dock
 
-`MainTabView` ships two tab bars and picks at runtime:
+`MainTabView` keeps a `TabView` (so each tab keeps its state) but hides the system bar on every tab root and draws the canvas dock, `CoverDock`, as an overlay:
 
-| OS | Implementation |
-|---|---|
-| **iOS 26+** | Native `TabView` with Liquid Glass, `.tabBarMinimizeBehavior(.onScrollDown)`, and a sliding indicator |
-| **iOS 17–25** | `CustomDock` — a hand-built glass pill, icon-only, positioned in a `ZStack` |
+- a glass capsule with **Home · Inbox · Leaderboard · You** (the You tab shows the reader's photo), active item on surface-2, the Inbox badge on top;
+- a separate glass circle for **Explore**; while Explore is open the dock becomes a back circle plus Explore's search field;
+- it folds to the active tab's circle on scroll (`minimizesDockOnScroll()`).
 
-| Tab | Icon | Screen |
-|---|---|---|
-| Home | `house` | `HomeView` — masonry wall + activity |
-| Search | `magnifyingglass` | `SearchView` — books and users |
-| Leaderboard | `trophy` | `LeaderboardView` |
-| You | user's avatar, or `person` | `ProfileView` inside a `NavigationStack` |
+Glass is `.glassEffect(.regular.interactive())` on iOS 26+ and `.ultraThinMaterial` with a hairline on 18–25 (`cwGlass(in:)` in `Components/Theme.swift`).
 
-On the iOS 26 path the avatar is **downloaded and baked into a 30×30 circular `UIImage`** with `.alwaysOriginal` rendering, because the system tab bar would otherwise tint it into a flat glyph. It's rebuilt whenever `.paperboxdAvatarUpdated` fires.
+**Above the dock:** `PipScanButton` (Pip, the Ask Jazy entry; Jazy opens as a `fullScreenCover` and the scanner rises from Jazy's camera button) and `CelebrationOverlayView` (shelved, streak, level-up).
 
-**Floating elements layered above the dock:**
-
-- `PipScanButton` — bottom-trailing, offset 18/84, slides away with the dock. It opens **Ask Jazy** as a `fullScreenCover`; the barcode scanner rises from inside Jazy on the camera tap.
-- `CelebrationOverlayView` — full-screen takeovers for shelving a book, extending a streak, or levelling up.
-
-**Hiding the dock:** any descendant view can set `HideDockPreferenceKey` to `true`; `MainTabView` reads it via `.onPreferenceChange` and springs the dock and Pip off-screen. This is how full-bleed detail screens get the whole viewport without prop-drilling a binding.
-
-**Every tab is light-mode.** Search, Leaderboard and the Profile tab each apply both `.environment(\.colorScheme, .light)` and `.preferredColorScheme(.light)`; Home draws its own paper palette. Both are needed — the environment value fixes the subtree, the preference fixes the system chrome around it.
+**Hiding the dock:** dock state lives in an environment `DockModel` (`App/ShellChrome.swift`), because preferences don't reliably cross `NavigationStack` pushes. `hidesBottomDock()` (Book, chat) registers a hider on appear and removes it on disappear.
 
 ---
 
@@ -368,7 +355,7 @@ Errors are surfaced to the UI, never silently swallowed — this matters most in
 ## Features
 
 ### Home
-Light-mode brutalist wall, top to bottom:
+Top to bottom:
 
 - **Greeting** — the server's time-of-day line in the reader's zone ("Good evening, maya"), falling back to "Hello".
 - **Currently reading** hero, linking to Book Detail where `PageProgressView` logs today's pages.
@@ -416,7 +403,7 @@ The Pip button's destination: describe a feeling, get a deck of books. `JazyView
 01 raw       shelf label   write a feeling on a label; preset tabs: cosy · wreck me · found family · gothic
 02 machine   pulling       the shelf runs past while POST /api/v1/jazy works
 03 hinge     the pull      one spine turns face-out
-04 calm      the match     JazyResultsDeck — whitespace, hairlines, serif
+04 calm      the match     JazyResultsDeck — whitespace, hairlines, Geist
 ```
 
 **Jazy can ask back.** `JazyService.ask()` posts the query with a session id. The response is either a `jazy#question` — one clarifying question with tappable options, drawn as `pendingQuestion` — or a `jazy#deck`. Answering sends the same session, so the backend folds the answer into the ask. Follow-ups like *"shorter"* refine rather than restart: the deck header quotes the accumulated ask the server `understood`, and Jazy's `intro` line sits on the first card.
@@ -444,7 +431,7 @@ scan  →  analyzing  →  reveal  →  breakdown
 
 **The scoring is real**, not decorative: `POST /api/v1/scan/analyze` returns the book, a `dimensions` block (genre fit, writing style, length/complexity, community love, personal fit — each out of 20), a verdict, for/against bullets, a one-liner, and the live source counts (readers, ratings, shelf, friends) that the analyzing screen displays as it works.
 
-**The games.** The analyze call takes a few seconds, so the wait is filled with one of three endless SpriteKit scenes — Breakout (`ScanGameScene`), Catch (`ScanCatchScene`), and Stack (`ScanStackScene`). All three are light brutalist: paper canvas, ink paddle, book-spine colors as the only color. They report score and lives to the SwiftUI host through a shared `ScanGameHUDChanged` notification.
+**The games.** The analyze call takes a few seconds, so the wait is filled with one of three endless SpriteKit scenes — Breakout (`ScanGameScene`), Catch (`ScanCatchScene`), and Stack (`ScanStackScene`). All three are Cover Wall: a surface canvas, ink paddle, book-spine colours as the only colour. They report score and lives to the SwiftUI host through a shared `ScanGameHUDChanged` notification.
 
 **Quota.** Scans are limited. The remaining count is persisted in `@AppStorage("pb_scans_remaining")` (default 7) after each scan and shown in Settings and on the reveal and breakdown screens (`ScansRemainingFooter`). The endpoint's only 403 is `scans_exhausted`, which drives a dedicated exhausted layout rather than a generic error. The backend reserves a scan before calling Claude and refunds it on failure, so "your scan hasn't been used" is enforced server-side. The app emits `scan_started` the moment the camera hands over an ISBN; success and failure are recorded by the backend.
 
@@ -482,41 +469,32 @@ Profile → Create a Fusion → Invite (share link)          them: link → web 
 
 ## Design System
 
-Colors live in the asset catalog with **two appearances**. The light values are the ones readers see — every screen forces light — and they match the brutalist kit hex for hex, so a view that falls back to the catalog lands on paper, not charcoal.
+**Cover Wall**: paper and ink, and the covers carry all the colour. There is no accent colour. Every UI colour is a colour set in `Assets.xcassets` (Any + Dark), used through the generated symbols (`Color.ink`, `.paper`, …):
 
-| Token | Light (shipped) | Dark (splash ground) | Role |
+| Set | Light | Dark | Role |
 |---|---|---|---|
-| `Background` | `#F2EDE1` paper | `#0A0A0A` | App background |
-| `Surface` | `#FDFBF6` card | `#141414` | Cards, elevated surfaces |
-| `Border` | `#E6DFD0` | `#2A2A2A` | Hairlines, dividers |
-| `TextPrimary` | `#151513` ink | `#F5F5F5` | Body and headings |
-| `TextSecondary` | `#6A6456` muted | `#A0A0A0` | Muted / eyebrow text |
-| `Accent` | `#D23B26` | `#E8D5B7` | Progress fills, marks |
-| `Error` | — | `#E05252` | Destructive (kit uses `crimson` `#C0271C` on paper) |
+| `Paper` | `#F6F6F4` | `#0E0E0D` | App ground |
+| `Surface` | `#FFFFFF` | `#171715` | Cards, sheets |
+| `Surface2` / `Surface3` | `#ECECE8` / `#E0E0DA` | `#22221F` / `#2D2D29` | Fields, soft fills, slots |
+| `Ink` / `Ink2` | `#111110` / `#34342F` | `#F2F1EC` / `#D4D3CC` | Text, primary buttons |
+| `Muted` | `#6B6A64` | `#A3A29A` | Secondary text, labels |
+| `Line` / `Line2` | ink at 10% / 20% | `#F2F1EC` at 10% / 22% | Hairlines |
+| `OnInk` | `#F6F6F4` | `#0E0E0D` | Text on ink |
+| `Live` · `Ember` · `Danger` | `#23874B` · `#D9480F` · `#C4291C` | `#4CC27A` · `#FF7A3D` · `#FF6B5E` | Live dot · streak flame · destructive only |
 
-Inline accents that the catalog doesn't carry live on the `PB` enum in `Components/PBStyle.swift`:
-
-| Token | Hex | Use |
-|---|---|---|
-| `PB.terracotta` | `#D97757` | Avatar ring gradient (start) |
-| `PB.terracottaDeep` | `#6B3520` | Avatar ring gradient (end) |
-| `PB.likeRed` | `#D72830` | Active "liked" heart |
+Raw colours appear only for covers: the typeset fallback palette and `CoverTint` (`Components/CoverMath.swift`, `CoverTint.swift`), the scan games' spines, and Stories' fixed inks (`StoryKit.swift`).
 
 ### Typography
 
-Display faces in the design system are Typekit-only, so SwiftUI system designs approximate them:
+Geist and Geist Mono, bundled as static TTFs in `Resources/Fonts/` (OFL), set through `CWType` roles with `.cw(_:)` (large title 34 … label = Geist Mono 11 uppercase) so Dynamic Type scales. Numbers use `Font.geistMono` with `.monospacedDigit()`. Literata is used only in the reader (inlined into the WKWebView as `@font-face`); Geist Black only in Stories.
 
-| Design intent | SwiftUI equivalent | Helper |
-|---|---|---|
-| `cofo-glassier` / Playfair Display headings | `.system(design: .serif)` | `PB.serif(_:_:)` |
-| Geist Mono / JetBrains Mono eyebrows + numbers | `.system(design: .monospaced)` | `PB.mono(_:_:)` |
-| `brooklyn-heritage-script` wordmark | Snell Roundhand | `PB.wordmark(_:)` |
+### Sizes, motion, components
 
-### Shared components
+- `CW` (`Components/Theme.swift`): 4 pt grid, gutter 20, radii cover 3 · inner 12 · card 18, cover widths xs 32 … hero 180, durations `d1…d4` (0.12–0.56 s); `Animation.cwOut / cwInOut / cwSpring`; `coverShadow(lifted:)`. Reduced motion turns moves into fades.
+- Components: `CWButtonStyle` (ink · line · soft · paper · destructive · plain; lg · md · sm), `CWChip`, `StatusPill`, `CountBadge`, `StreakChip`, `LevelChip`, `CalmState` (empty / error / offline), `BookCoverView`, `AvatarView`, `PBSpinner` and `BookLoader`, `pbShimmer` skeletons, `Eyebrow`, `SectionHeader`, `SeeAllButton`, `Wordmark`, `cwToast`, `StoryPlayer`, the `CWField` form kit (`Features/Auth/PaperFields.swift`) and `ImageCropper`.
+- Chrome is native: `NavigationStack` titles (Geist), system sheets on `Surface`, `.alert`, `.confirmationDialog`, `Menu`, `.contextMenu`. Night areas (camera, Author band, reader Night) use `.environment(\.colorScheme, .dark)`; never put `.preferredColorScheme` below the root.
 
-`Eyebrow` (mono, uppercased, 2.0 tracking), `SectionHeader` (eyebrow + serif title + optional trailing action), `SeeAllButton`, `PillButton` (primary / ghost / brutalPrimary / brutalGhost), `BookCoverView`, `BookCoverColumns`, `BookShelfHero` (the auth screens' shelf of cloth-and-foil spines, with the occasional leaner), `AvatarView`, `PBSpinner`, `BrutalistRefresh`, `CurrentlyReadingCard`, `HorizontalCarouselView`, `SignalPillView`, `CelebrationOverlay`, `ImageCropper`, `ImagePicker`.
-
-**`BrutalKit.BK`** is the shared light kit — paper `#F2EDE1`, card `#FDFBF6`, ink `#151513`, muted `#6A6456`, accent `#D23B26`, plus `crimson` (primary CTA), `ochre`, `forest`, `cream`, `field` (input wells), `sepia`, `sage` and `plank` (shelf boards) — mirroring `Home - Brutalist Mobile.html` from the design repo. Scan and Jazy share `ScanKit` (`SK`); Wrapped has `WrappedKit`. The Android app's `Color.kt` carries the same hexes.
+The design source is the "App · iOS & Android" canvas; the build plan is `paperboxd/.claude/plans/ios-cover-wall.plan.md`.
 
 ---
 

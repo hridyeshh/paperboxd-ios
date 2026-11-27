@@ -33,7 +33,7 @@ private struct CWButtonBody: View {
     private var fg: Color {
         switch style.kind {
         case .ink: .onInk
-        case .destructive: .white
+        case .destructive: .onInk  // light on Danger in light, dark on Danger in dark
         default: .ink
         }
     }

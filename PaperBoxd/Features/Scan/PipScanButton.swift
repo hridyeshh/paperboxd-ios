@@ -44,6 +44,8 @@ struct PipScanButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        // The white button with ink strokes in dark mode too (user's call, 2026-11-28).
+        .environment(\.colorScheme, .light)
         .accessibilityLabel("Ask Jazy")
         .task(id: reduceMotion) { if !reduceMotion { await live() } }
     }

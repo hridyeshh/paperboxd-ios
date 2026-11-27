@@ -192,32 +192,6 @@ struct ScanResult {
         let k = Double(n) / 1000
         return String(format: k < 10 ? "%.1fk" : "%.0fk", k)
     }
-
-    static let mock = ScanResult(
-        title: "The Inner Game of Tennis",
-        author: "W. Timothy Gallwey",
-        pages: 134,
-        genres: ["Self-help", "Sports"],
-        coverURL: nil,
-        matchScore: 81,
-        verdict: "Strong match for you",
-        oneLine: "Read against your shelf, not the crowd's.",
-        dimensions: [
-            .init(name: "Genre fit", value: 0.86),
-            .init(name: "Writing", value: 0.72),
-            .init(name: "Depth", value: 0.68),
-            .init(name: "Community", value: 0.60),
-            .init(name: "For you", value: 0.80),
-        ],
-        forYou: ["You finish short, idea-dense books — this one's only 134 pages",
-                 "Matches the focus & mindfulness reads you rate 4–5★",
-                 "3 friends shelved this in the last month"],
-        againstYou: ["Light on narrative — you lean toward story-driven nonfiction",
-                     "Sport framing sits outside your usual shelves"],
-        coverColor: Color(red: 0.18, green: 0.30, blue: 0.22),
-        internetRating: 4.08, ratingsCount: "23.4k",
-        readersCount: 61321, communityRatings: 1386, shelfCount: 84, friendsCount: 3
-    )
 }
 
 // MARK: - Service

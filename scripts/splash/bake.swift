@@ -87,7 +87,8 @@ func bake(_ name: String, ink: Int, paper: Int) async throws {
 }
 
 // ponytail: calibration knob. H.264 decodes #F6F6F4 to #F5F5F2, so light paper is
-// baked a notch brighter to land on Color.paper; re-check with a simulator
-// screenshot (clip ground vs page) if the encoder or source changes.
+// baked a notch brighter to land on Color.paper, and dark paper (#0E0E0D read
+// back ~4 levels light) a notch darker; re-check with a simulator screenshot
+// (clip ground vs page) if the encoder or source changes.
 try await bake("splash-light", ink: 0x111110, paper: 0xF7F7F6)
-try await bake("splash-dark", ink: 0xF2F1EC, paper: 0x0E0E0D)
+try await bake("splash-dark", ink: 0xF2F1EC, paper: 0x0B0B0A)

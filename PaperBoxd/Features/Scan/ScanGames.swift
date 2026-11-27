@@ -13,7 +13,7 @@ let kScanSpines: [SKColor] = CoverMath.fallbackHex.map {
 }
 
 /// A colour token resolved for the scene. SpriteKit doesn't resolve dynamic
-/// colours itself. `dark` stays false until the Phase 10 dark pass.
+/// colours itself; each scene reads `dark` from its view's appearance.
 func skToken(_ token: ColorResource, dark: Bool) -> SKColor {
     UIColor(resource: token).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
 }
@@ -27,7 +27,7 @@ private func postScanHUD(score: Int, lives: Int, best: Int) {
 // CATCH — drag the shelf; catch falling books before they hit the floor.
 // ════════════════════════════════════════════════════════════════════════════
 final class ScanCatchScene: SKScene {
-    var dark = false
+    var dark: Bool { view?.traitCollection.userInterfaceStyle == .dark }
 
     private var ink: SKColor { skToken(.ink, dark: dark) }
     private var paper: SKColor { skToken(.surface, dark: dark) }
@@ -108,7 +108,7 @@ final class ScanCatchScene: SKScene {
 // STACK — tap to drop the sliding book; overlap trims it. Build the tower.
 // ════════════════════════════════════════════════════════════════════════════
 final class ScanStackScene: SKScene {
-    var dark = false
+    var dark: Bool { view?.traitCollection.userInterfaceStyle == .dark }
 
     private var ink: SKColor { skToken(.ink, dark: dark) }
     private var paper: SKColor { skToken(.surface, dark: dark) }

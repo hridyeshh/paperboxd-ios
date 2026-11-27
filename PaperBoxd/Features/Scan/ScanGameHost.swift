@@ -32,9 +32,9 @@ enum ScanGameKind: CaseIterable {
     func makeScene() -> SKScene {
         let scene: SKScene
         switch self {
-        case .breakout:   let s = ScanGameScene(); s.dark = false; scene = s
-        case .catchDrops: let s = ScanCatchScene(); s.dark = false; scene = s
-        case .stack:      let s = ScanStackScene(); s.dark = false; scene = s
+        case .breakout:   scene = ScanGameScene()
+        case .catchDrops: scene = ScanCatchScene()
+        case .stack:      scene = ScanStackScene()
         }
         scene.scaleMode = .resizeFill
         return scene

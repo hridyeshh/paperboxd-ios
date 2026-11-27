@@ -1,15 +1,18 @@
 import SwiftUI
 import StoreKit
 
-/// The Plus paywall (AppPlus 01–03): one large sheet, three leads. Present it
+/// The Plus paywall (AppPlus 01–04): one large sheet, three leads. Present it
 /// with `.sheet`; it sizes and backs itself. `onUnlocked` fires once the
-/// purchase or restore is confirmed; `onDismiss` when it closes any other way
-/// (close button or swipe).
+/// purchase or restore is confirmed (the Jazy lead at once, so the ask
+/// resumes; the others after the "You're on Plus." page); `onDismiss` when it
+/// closes any other way (close button or swipe).
 struct PlusPaywallView: View {
     /// Which feature opened it — analytics metadata, the headline and the lead row.
     var feature: Feature = .jazy
     let onUnlocked: () -> Void
     let onDismiss: () -> Void
+    /// "Ask Jazy now" on the purchase-done page. Nil leaves Done alone.
+    var onAskJazy: (() -> Void)? = nil
 
     enum Feature: String, CaseIterable {
         case jazy, scan, taste
@@ -43,10 +46,32 @@ struct PlusPaywallView: View {
     @State private var message: String?
     @State private var busy = false
     @State private var unlocked = false
+    /// The caller's after-purchase step ran (button, or the sheet closing).
+    @State private var finished = false
+    @State private var startle = false
 
     private var selectedProduct: Product? { store.products.first { $0.id == selected.rawValue } }
 
     var body: some View {
+        Group {
+            if unlocked && feature != .jazy {
+                done.transition(.opacity)
+            } else {
+                paywall
+            }
+        }
+        .presentationDetents([.large])
+        .presentationBackground(Color.surface)
+        .sensoryFeedback(.success, trigger: unlocked)
+        .task {
+            Analytics.track("paywall_viewed", metadata: ["feature": feature.rawValue, "surface": "app"])
+            await store.loadProducts()
+            await loadTrial()
+        }
+        .onDisappear { if unlocked { finish(onUnlocked) } else { onDismiss() } }
+    }
+
+    private var paywall: some View {
         VStack(spacing: 0) {
             HStack {
                 Spacer()
@@ -76,15 +101,65 @@ struct PlusPaywallView: View {
 
             cta
         }
-        .presentationDetents([.large])
-        .presentationBackground(Color.surface)
-        .sensoryFeedback(.success, trigger: unlocked)
-        .task {
-            Analytics.track("paywall_viewed", metadata: ["feature": feature.rawValue, "surface": "app"])
-            await store.loadProducts()
-            await loadTrial()
+    }
+
+    /// 04 · Purchase done, after the system purchase sheet.
+    private var done: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 12) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles").font(.system(size: 11, weight: .semibold))
+                        Text("PLUS").font(.geistMono(11, .semibold, relativeTo: .caption2)).tracking(1.3)
+                    }
+                    .foregroundStyle(Color.onInk)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 28)
+                    .background(Color.ink, in: Capsule())
+                    PipFace(excited: startle).pipSized(72).accessibilityHidden(true)
+                    Text("You're on Plus.").cw(.title1).foregroundStyle(Color.ink)
+                    Text("Ask Jazy, unlimited scans and your full taste are open.")
+                        .cw(.callout).foregroundStyle(Color.ink2)
+                }
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 28)
+                .padding(.top, 60)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+
+            VStack(spacing: 10) {
+                if let onAskJazy {
+                    Button("Ask Jazy now") { finish(onAskJazy) }
+                        .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+                    CWLinkButton("Done") { finish(onUnlocked) }.padding(.top, 4)
+                } else {
+                    Button("Done") { finish(onUnlocked) }
+                        .buttonStyle(CWButtonStyle(kind: .ink, fullWidth: true))
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
         }
-        .onDisappear { if !unlocked { onDismiss() } }
+        .task {
+            startle = true
+            try? await Task.sleep(for: .seconds(0.6))
+            startle = false
+        }
+    }
+
+    /// Runs the caller's after-purchase step once, however the sheet ends.
+    private func finish(_ action: () -> Void) {
+        guard !finished else { return }
+        finished = true
+        action()
+    }
+
+    private func didUnlock() {
+        withAnimation(.cwOut()) { unlocked = true }
+        // Board "After": a purchase from Ask Jazy goes straight back to the ask.
+        if feature == .jazy { finish(onUnlocked) }
     }
 
     private var hero: some View {
@@ -251,8 +326,7 @@ struct PlusPaywallView: View {
         defer { busy = false }
         do {
             if try await store.purchase(product) {
-                unlocked = true
-                onUnlocked()
+                didUnlock()
             } else if store.isActive == false {
                 message = "Purchase not completed."
             }
@@ -266,8 +340,7 @@ struct PlusPaywallView: View {
         message = nil
         defer { busy = false }
         if await store.restore() {
-            unlocked = true
-            onUnlocked()
+            didUnlock()
         } else {
             message = "No Plus subscription found for this Apple ID."
         }

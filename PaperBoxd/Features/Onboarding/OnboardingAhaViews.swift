@@ -240,7 +240,7 @@ struct CatClip {
         case "151513": .ink
         case "FFFFFF": .surface
         case "ECE7DD": .surface2
-        default: Color(hex: String(hex))
+        default: .ink  // the frames hold only the three above
         }
     }
 
